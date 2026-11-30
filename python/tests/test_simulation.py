@@ -1,10 +1,48 @@
 import math
 import unittest
 
-from boltzmann3d.physics import Particle, ReactionRule, Simulation
+from boltzmann3d.physics import Particle, Piston, PistonMode, ReactionRule, Simulation
 
 
 class SimulationEventLoopTests(unittest.TestCase):
+    def test_multi_particle_piston_target_change_matches_java_advance_loop(self) -> None:
+        first = Particle(position=(10.0,), velocity=(4.0,), radius=1.0)
+        second = Particle(position=(24.0,), velocity=(0.0,), radius=1.0)
+        piston = Piston(arena_length=50.0, speed=1.0)
+        simulation = Simulation([first, second], (50.0,), piston=piston)
+
+        simulation.set_piston_target_level(
+            0.4, speed=1.0, mode=PistonMode.ADIABATIC
+        )
+        first_events = simulation.advance_to(4.0)
+
+        self.assertEqual(
+            [(event.kind, event.time) for event in first_events],
+            [("particle", 3.0)],
+        )
+        self.assertEqual(first.position, (22.0,))
+        self.assertEqual(first.velocity, (0.0,))
+        self.assertEqual(second.position, (28.0,))
+        self.assertEqual(second.velocity, (4.0,))
+        self.assertEqual(piston.position, 46.0)
+
+        simulation.set_piston_target_level(
+            0.5, speed=1.0, mode=PistonMode.ADIABATIC
+        )
+        later_events = simulation.advance_to(15.0)
+
+        self.assertEqual(
+            [event.kind for event in later_events], ["piston", "particle", "wall"]
+        )
+        self.assertAlmostEqual(later_events[0].time, 7.4)
+        self.assertAlmostEqual(later_events[1].time, 31.0 / 3.0)
+        self.assertAlmostEqual(later_events[2].time, 83.0 / 6.0)
+        self.assertAlmostEqual(first.position[0], 8.0)
+        self.assertEqual(first.velocity, (6.0,))
+        self.assertEqual(second.position, (24.0,))
+        self.assertEqual(second.velocity, (0.0,))
+        self.assertEqual(piston.position, 35.0)
+
     def test_simulation_applies_reaction_rule_at_particle_collision(self) -> None:
         first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5)
         second = Particle(position=(8.0,), velocity=(-1.0,), radius=0.5)

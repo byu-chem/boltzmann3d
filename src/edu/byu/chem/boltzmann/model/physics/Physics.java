@@ -535,7 +535,7 @@ public class Physics {
                 }
         }
                 break;
-        // TODO: create code for handling piston-particle interaction
+        // Recalculate each particle's wall and piston event after target changes.
         case Collision.PISTON_ALL: {
                 for (int i = 0; i < particles.size(); i++) {
                         // customize for only collision detection with piston
@@ -547,7 +547,6 @@ public class Physics {
                 }
         }
                 break;
-//				 TODO: create code for handling piston-particle interaction
 
         case Collision.EVERYTHING: {
                 // update all events for all particles

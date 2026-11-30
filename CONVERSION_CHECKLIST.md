@@ -19,7 +19,7 @@ This checklist tracks feature parity between the Java application and the Python
 - [x] Compare controlled 1D/2D/3D isothermal piston impacts and following thermostat-adjusted wall collisions against Java particle methods.
 - [x] Compare 1D/2D/3D piston prediction when the piston stops before a particle catches it, an exact piston/wall event tie, and a particle moving away from the piston against Java's particle boundary predictor.
 - [x] Compare Java Calendar boundary-row selection and rescheduling after piston/wall events with Python event processing for controlled 1D/2D/3D cases.
-- [ ] Exercise the full Java `Physics.advanceToTime` loop after piston target changes and with multiple particles. Its `PISTON_ALL` path recalculates boundary predictions, but still contains a TODO, and the harness does not instantiate the full Physics controller.
+- [x] Exercise the full Java `Physics.advanceToTime` loop after piston target changes and with multiple particles. The Java and Python comparison processes a particle collision, changes the piston target, then processes a piston collision, a rescheduled particle collision, and a wall collision (`ParticleMovementHarness.testPhysicsAdvanceLoopAfterPistonTargetChanges` and `test_multi_particle_piston_target_change_matches_java_advance_loop`).
 - [x] Port and compare Java's periodic finite-system correction for predicted average kinetic energy in 1D/2D/3D.
 - [x] Port and compare Java's finite-system correction for kinetic-energy width in 1D/2D/3D.
 - [x] Port and compare Java's finite-system corrected average-speed prediction in 1D/2D/3D.

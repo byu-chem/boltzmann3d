@@ -14,8 +14,10 @@ if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+import numpy as np
+from panda3d.core import WindowProperties
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -66,7 +68,10 @@ class PandaViewport(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override name
         super().resizeEvent(event)
         if self._panda is not None and self._panda.win is not None:
-            properties = self._panda.win.getProperties()
+            # getProperties() returns a const snapshot.  Send a new mutable
+            # request containing only the size so Panda preserves other
+            # window properties such as the Qt parent handle.
+            properties = WindowProperties()
             properties.setSize(max(1, event.size().width()), max(1, event.size().height()))
             self._panda.win.requestProperties(properties)
 
@@ -84,29 +89,95 @@ class PandaViewport(QWidget):
 class SpeedPlot(FigureCanvasQTAgg):
     """Matplotlib speed histogram for particles in the active demo."""
 
+    BIN_COUNT = 12
+
     def __init__(self, parent: QWidget | None = None) -> None:
-        self.figure = Figure(figsize=(4.0, 3.0), tight_layout=True)
+        self.figure = Figure(figsize=(2.6, 2.0), tight_layout=True)
         self.axes = self.figure.add_subplot(111)
         super().__init__(self.figure)
         self.setParent(parent)
-        self.axes.set_title("Particle speed distribution")
+        self.figure.patch.set_facecolor("#eeeeee")
+        self.axes.set_facecolor("white")
         self.axes.set_xlabel("Speed")
         self.axes.set_ylabel("Particles")
-        self.axes.grid(axis="y", alpha=0.25)
+        self.axes.grid(False)
+        self._bars = self.axes.bar(
+            np.arange(self.BIN_COUNT),
+            np.zeros(self.BIN_COUNT),
+            color="#ff3035",
+            edgecolor="white",
+            linewidth=0.5,
+        )
+        self._empty_label = self.axes.text(
+            0.5,
+            0.5,
+            "No particles",
+            ha="center",
+            va="center",
+            transform=self.axes.transAxes,
+            visible=False,
+        )
+        self._last_values: tuple[float, ...] | None = None
+        self._last_label: str | None = None
         self.draw_idle()
 
     def update_values(self, values: list[float], label: str) -> None:
-        self.axes.clear()
-        self.axes.set_title(label)
+        value_snapshot = tuple(values)
+        if value_snapshot == self._last_values and label == self._last_label:
+            return
+
+        self._last_values = value_snapshot
+        self._last_label = label
         self.axes.set_xlabel(label)
-        self.axes.set_ylabel("Particles")
-        self.axes.grid(axis="y", alpha=0.25)
-        if values:
-            bins = min(12, max(4, math.ceil(math.sqrt(len(values)))))
-            self.axes.hist(values, bins=bins, color="#d7474d", edgecolor="#762b30")
+        if value_snapshot:
+            counts, edges = np.histogram(value_snapshot, bins=self.BIN_COUNT)
+            for bar, left, right, count in zip(self._bars, edges[:-1], edges[1:], counts):
+                bar.set_x(left)
+                bar.set_width(right - left)
+                bar.set_height(int(count))
+            self.axes.set_xlim(float(edges[0]), float(edges[-1]))
+            self.axes.set_ylim(0, max(1, int(counts.max())) * 1.1)
+            self._empty_label.set_visible(False)
         else:
-            self.axes.text(0.5, 0.5, "No particles", ha="center", va="center")
+            for bar in self._bars:
+                bar.set_height(0)
+            self.axes.set_xlim(0, 1)
+            self.axes.set_ylim(0, 1)
+            self._empty_label.set_visible(True)
         self.draw_idle()
+
+
+class ArenaRuler(QWidget):
+    """White nanometer scale beside the arena, like the Java view."""
+
+    def __init__(self, axis: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.axis = axis
+        if axis == "x":
+            self.setFixedHeight(28)
+        else:
+            self.setMinimumWidth(54)
+            self.setFixedWidth(54)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override name
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("white"))
+        painter.setPen(QPen(QColor("#555555"), 1))
+        if self.axis == "x":
+            width = self.width()
+            painter.drawLine(0, 1, width, 1)
+            for value in range(0, 71, 10):
+                x = round((value / 70) * max(1, width - 1))
+                painter.drawLine(x, 1, x, 9)
+                painter.drawText(x + 2, 23, f"{value} nm")
+        else:
+            height = self.height()
+            painter.drawLine(1, 0, 1, height)
+            for value in range(0, 51, 10):
+                y = round(height - (value / 50) * max(1, height - 1))
+                painter.drawLine(1, y, 8, y)
+                painter.drawText(11, y + 4, f"{value} nm")
+        painter.end()
 
 
 class BoltzmannMainWindow(QMainWindow):
@@ -129,7 +200,8 @@ class BoltzmannMainWindow(QMainWindow):
         self.scenario_combo = QComboBox()
         self.pause_button = QPushButton("Pause")
         self.reset_button = QPushButton("Reset")
-        self.time_label = QLabel("Simulation time: 0.000")
+        self.particle_count_label = QLabel("Particles: 0")
+        self.time_label = QLabel("t = 0.000")
 
         self._build_menus()
         self._build_layout()
@@ -180,34 +252,58 @@ class BoltzmannMainWindow(QMainWindow):
     def _build_layout(self) -> None:
         central = QWidget()
         outer_layout = QVBoxLayout(central)
-        controls = QHBoxLayout()
-        controls.addWidget(QLabel("Dimension:"))
-        controls.addWidget(self.dimension_combo)
-        controls.addSpacing(16)
-        controls.addWidget(QLabel("Scenario:"))
-        controls.addWidget(self.scenario_combo, 1)
-        controls.addWidget(self.pause_button)
-        controls.addWidget(self.reset_button)
-        outer_layout.addLayout(controls)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
 
         splitter = QSplitter()
         sidebar = QWidget()
-        sidebar.setMinimumWidth(245)
-        sidebar.setMaximumWidth(330)
+        sidebar.setMinimumWidth(275)
+        sidebar.setMaximumWidth(300)
         graph_layout = QVBoxLayout(sidebar)
+        graph_layout.setContentsMargins(10, 8, 10, 8)
+        graph_layout.setSpacing(6)
         graph_layout.addWidget(QLabel("Particles:"))
         graph_layout.addWidget(self.particle_combo)
-        graph_layout.addSpacing(8)
         graph_layout.addWidget(QLabel("Plot:"))
         graph_layout.addWidget(self.plot_combo)
-        graph_layout.addWidget(self.speed_plot, 1)
-        graph_layout.addWidget(self.time_label)
+        graph_layout.addWidget(self.speed_plot)
+        graph_layout.addWidget(self.particle_count_label)
+        graph_layout.addStretch(1)
         splitter.addWidget(sidebar)
-        splitter.addWidget(self.viewport)
+        arena_panel = QWidget()
+        arena_layout = QVBoxLayout(arena_panel)
+        arena_layout.setContentsMargins(0, 0, 0, 0)
+        arena_layout.setSpacing(0)
+        arena_row = QHBoxLayout()
+        arena_row.setContentsMargins(0, 0, 0, 0)
+        arena_row.setSpacing(0)
+        arena_row.addWidget(self.viewport, 1)
+        arena_row.addWidget(ArenaRuler("y"))
+        arena_layout.addLayout(arena_row, 1)
+        x_ruler_row = QHBoxLayout()
+        x_ruler_row.setContentsMargins(0, 0, 0, 0)
+        x_ruler_row.setSpacing(0)
+        x_ruler_row.addWidget(ArenaRuler("x"), 1)
+        x_ruler_row.addSpacing(54)
+        arena_layout.addLayout(x_ruler_row)
+        splitter.addWidget(arena_panel)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([280, 900])
         outer_layout.addWidget(splitter, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(10, 6, 10, 6)
+        footer.setSpacing(8)
+        footer.addWidget(QLabel("Dimension:"))
+        footer.addWidget(self.dimension_combo)
+        footer.addWidget(QLabel("Scenario:"))
+        footer.addWidget(self.scenario_combo, 1)
+        footer.addWidget(self.time_label)
+        footer.addSpacing(12)
+        footer.addWidget(self.reset_button)
+        footer.addWidget(self.pause_button)
+        outer_layout.addLayout(footer)
         self.setCentralWidget(central)
         self.statusBar().showMessage("Ready")
 
@@ -290,9 +386,12 @@ class BoltzmannMainWindow(QMainWindow):
             ]
             axis_label = plot
         self.speed_plot.update_values(values, axis_label)
-        self.time_label.setText(
-            f"Particles: {len(particles)}\nSimulation time: {simulation.current_time:.3f}"
-        )
+        particle_count_text = f"Particles: {len(particles)}"
+        if self.particle_count_label.text() != particle_count_text:
+            self.particle_count_label.setText(particle_count_text)
+        time_text = f"t = {simulation.current_time:.3f}"
+        if self.time_label.text() != time_text:
+            self.time_label.setText(time_text)
 
     def _show_about(self) -> None:
         QMessageBox.about(

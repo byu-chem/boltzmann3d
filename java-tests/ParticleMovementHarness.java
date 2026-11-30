@@ -1,6 +1,8 @@
 import edu.byu.chem.boltzmann.model.physics.Particle1D;
 import edu.byu.chem.boltzmann.model.physics.Particle2D;
 import edu.byu.chem.boltzmann.model.physics.Particle3D;
+import edu.byu.chem.boltzmann.model.physics.Particle;
+import edu.byu.chem.boltzmann.model.physics.Physics;
 import edu.byu.chem.boltzmann.model.physics.Collision;
 import edu.byu.chem.boltzmann.model.physics.Calendar;
 import edu.byu.chem.boltzmann.model.physics.EventInfo;
@@ -15,6 +17,8 @@ import edu.byu.chem.boltzmann.utils.data.ParticleType;
 import edu.byu.chem.boltzmann.utils.data.ReactionRelationship;
 import edu.byu.chem.boltzmann.utils.data.SimulationInfo;
 import edu.byu.chem.boltzmann.utils.data.SimulationInfoSupplier;
+import edu.byu.chem.boltzmann.utils.data.StatSettingsInfo;
+import edu.byu.chem.boltzmann.utils.Units.Time;
 import edu.byu.chem.boltzmann.model.statistics.interfaces.StatisticID;
 import java.awt.Color;
 import java.lang.reflect.Proxy;
@@ -60,6 +64,7 @@ public final class ParticleMovementHarness {
         testOneDimensionalWallHandling();
         testOneDimensionalIsothermalPistonAndThermostat();
         testOneDimensionalPistonEventOrdering();
+        testPhysicsAdvanceLoopAfterPistonTargetChanges();
         testFiniteSystemKineticEnergyCorrection();
         testTwoDimensionalIsothermalPistonAndThermostat();
         testThreeDimensionalIsothermalPistonAndThermostat();
@@ -978,6 +983,92 @@ public final class ParticleMovementHarness {
                 prediction.particlesInvolved);
         calendar.FindMinimum();
         return calendar.NextEvent();
+    }
+
+    private static void testPhysicsAdvanceLoopAfterPistonTargetChanges() {
+        final ParticleType particleType = new ParticleType(1.0, 1.0, Color.RED, "loop-test");
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.MOVABLE_PISTON;
+                    }
+                    if ("getDimension".equals(name)) {
+                        return 1;
+                    }
+                    if ("getArenaXSize".equals(name)) {
+                        return 50.0;
+                    }
+                    if ("getNumberOfParticleTypes".equals(name)) {
+                        return 1;
+                    }
+                    if ("getParticleType".equals(name)) {
+                        return particleType;
+                    }
+                    if ("getNumberOfParticles".equals(name)) {
+                        return 2;
+                    }
+                    if ("getParticlePosition".equals(name)) {
+                        return ((Integer) args[1]) == 0
+                                ? new double[]{10.0, 0.0, 0.0}
+                                : new double[]{24.0, 0.0, 0.0};
+                    }
+                    if ("getParticleVelocity".equals(name)) {
+                        return ((Integer) args[1]) == 0
+                                ? new double[]{4.0, 0.0, 0.0}
+                                : new double[]{0.0, 0.0, 0.0};
+                    }
+                    if ("getRecordedStatistics".equals(name)) {
+                        return new StatisticID[0];
+                    }
+
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) {
+                        return false;
+                    }
+                    if (returnType == int.class) {
+                        return 0;
+                    }
+                    if (returnType == double.class) {
+                        return 0.0;
+                    }
+                    return null;
+                });
+        SimulationInfo simulationInfo = new SimulationInfo(supplier);
+        simulationInfo.maxPistonLevel = 0.5;
+        Physics physics = new Physics(simulationInfo, new StatSettingsInfo());
+
+        physics.AdjustPistonLevel(
+                0.4, Piston.PistonMode.ADIABATIC, 1.0);
+        physics.setFrameDuration(4.0, Time.SECOND);
+        physics.advanceToNextFrame();
+        physics.advanceToNextFrame();
+
+        Particle[] particlesAtFour = physics.getParticles();
+        assertClose("full-loop t=4 first particle x", particlesAtFour[0].getX(), 22.0);
+        assertClose("full-loop t=4 first particle vx", particlesAtFour[0].getXVel(), 0.0);
+        assertClose("full-loop t=4 second particle x", particlesAtFour[1].getX(), 28.0);
+        assertClose("full-loop t=4 second particle vx", particlesAtFour[1].getXVel(), 4.0);
+        assertClose("full-loop t=4 piston x", physics.getPiston().getPosition(), 46.0);
+
+        physics.AdjustPistonLevel(
+                0.5, Piston.PistonMode.ADIABATIC, 1.0);
+        physics.setFrameDuration(11.0, Time.SECOND);
+        physics.advanceToNextFrame();
+
+        Particle[] particlesAtFifteen = physics.getParticles();
+        assertClose("full-loop t=15 first particle x", particlesAtFifteen[0].getX(), 8.0);
+        assertClose("full-loop t=15 first particle vx", particlesAtFifteen[0].getXVel(), 6.0);
+        assertClose("full-loop t=15 second particle x", particlesAtFifteen[1].getX(), 24.0);
+        assertClose("full-loop t=15 second particle vx", particlesAtFifteen[1].getXVel(), 0.0);
+        assertClose("full-loop t=15 piston x", physics.getPiston().getPosition(), 35.0);
+
+        System.out.println(
+                "Physics.advanceToTime multi-particle piston target-change PASS: "
+                + "t=4 p=(22,28) v=(0,4) piston=46; "
+                + "t=15 p=(8,24) v=(6,0) piston=35");
     }
 
     private static void testFiniteSystemKineticEnergyCorrection() {
