@@ -64,8 +64,8 @@ This checklist tracks feature parity between the Java application and the Python
 ## Simulation setup and desktop application
 
 - [x] Expose the movable piston in the Panda3D prototype with a visible marker and P-key control in 1D/2D/3D.
-- [ ] Generate configurable initial particle positions and velocities for realistic multi-particle simulations.
-- [ ] Add a Python simulation-settings model for particle types/counts, arena dimensions and mode, wells, reactions, piston, and thermostat options.
+- [x] Generate configurable initial particle positions and velocities for realistic multi-particle simulations with reproducible random seeds and overlap avoidance (`SimulationSettings.build_simulation`).
+- [x] Add a Python simulation-settings model for particle types/counts, arena dimensions and mode, wells, reactions, piston, and thermostat options (`physics/settings.py`).
 - [ ] Decide whether Python must load and save Java `.set` files; implement that compatibility if it remains a requirement.
 - [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, and a Matplotlib speed histogram; configurable settings and broader readouts remain.
 - [x] Embed the existing Panda3D prototype in the PySide6 desktop window.

@@ -4,6 +4,12 @@ from .particle import NO_COLLISION_TIME, Particle
 from .piston import Piston, PistonMode
 from .reaction import ReactionRule
 from .simulation import Simulation, SimulationEvent
+from .settings import (
+    ParticleTypeSettings,
+    PistonSettings,
+    SimulationSettings,
+    ThermostatSettings,
+)
 from .statistics import (
     ParticleTypeStatistics,
     SimulationStatistics,
@@ -39,6 +45,10 @@ __all__ = [
     "ReactionRule",
     "Simulation",
     "SimulationEvent",
+    "ParticleTypeSettings",
+    "PistonSettings",
+    "SimulationSettings",
+    "ThermostatSettings",
     "ParticleTypeStatistics",
     "SimulationStatistics",
     "calculate_simulation_statistics",
