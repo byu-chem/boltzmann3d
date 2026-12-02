@@ -14,6 +14,9 @@ To install the Python desktop dependencies, use:
 To run the Python desktop interface from the repository root, use:
   PYTHONPATH=python python -m boltzmann3d.PySide6
 
+To benchmark Python event prediction at increasing particle counts, use:
+  PYTHONPATH=python python python/tests/benchmark_event_search.py
+
 The desktop interface uses PySide6 for menus and controls, Panda3D for the
 simulation view, and Matplotlib for the particle-speed graph. The standalone
 Panda3D demos remain available, for example:

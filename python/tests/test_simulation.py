@@ -5,6 +5,22 @@ from boltzmann3d.physics import Particle, Piston, PistonMode, ReactionRule, Simu
 
 
 class SimulationEventLoopTests(unittest.TestCase):
+    def assert_events_match_with_tolerance(
+        self, actual, expected, *, places: int = 12
+    ) -> None:
+        if expected is None:
+            self.assertIsNone(actual)
+            return
+        self.assertIsNotNone(actual)
+        self.assertEqual(actual.kind, expected.kind)
+        self.assertEqual(actual.particle_indices, expected.particle_indices)
+        self.assertEqual(actual.axis, expected.axis)
+        self.assertEqual(actual.image_offset, expected.image_offset)
+        self.assertEqual(actual.wrapped_coordinate, expected.wrapped_coordinate)
+        self.assertEqual(actual.side, expected.side)
+        self.assertEqual(actual.obstacle_position, expected.obstacle_position)
+        self.assertAlmostEqual(actual.time, expected.time, places=places)
+
     def test_multi_particle_piston_target_change_matches_java_advance_loop(self) -> None:
         first = Particle(position=(10.0,), velocity=(4.0,), radius=1.0)
         second = Particle(position=(24.0,), velocity=(0.0,), radius=1.0)
@@ -243,7 +259,41 @@ class SimulationEventLoopTests(unittest.TestCase):
         self.assertEqual(event.time, 1.0)
         self.assertEqual(event.particle_indices, (0,))
         self.assertEqual(event.axis, 0)
+        self.assert_events_match_with_tolerance(event, simulation.next_event_bruteforce())
         self.assertEqual(wall_particle.position, (2.0,))
+
+    def test_incremental_calendar_matches_bruteforce_through_collisions(self) -> None:
+        particles = [
+            Particle(position=(3.0,), velocity=(1.0,), radius=0.5),
+            Particle(position=(8.0,), velocity=(-0.5,), radius=0.5),
+            Particle(position=(14.0,), velocity=(0.2,), radius=0.5),
+            Particle(position=(20.0,), velocity=(-0.8,), radius=0.5),
+        ]
+        simulation = Simulation(particles, (24.0,))
+        processed_count = 0
+
+        for _ in range(40):
+            reference_event = simulation.next_event_bruteforce()
+            calendar_event = simulation.next_event()
+            self.assert_events_match_with_tolerance(calendar_event, reference_event)
+            if calendar_event is None:
+                break
+            processed = simulation.advance_to(calendar_event.time)
+            self.assertTrue(
+                any(
+                    event.kind == calendar_event.kind
+                    and event.particle_indices == calendar_event.particle_indices
+                    and abs(event.time - calendar_event.time) <= 1.0e-12
+                    for event in processed
+                ),
+                msg=f"expected {calendar_event}, processed {processed}",
+            )
+            processed_count += len(processed)
+            self.assert_events_match_with_tolerance(
+                simulation.next_event(), simulation.next_event_bruteforce()
+            )
+
+        self.assertGreater(processed_count, 8)
 
     def test_advance_to_processes_multiple_successive_wall_bounces(self) -> None:
         particle = Particle(position=(5.0,), velocity=(2.0,), radius=1.0)

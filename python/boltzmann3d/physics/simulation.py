@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import heapq
 from itertools import product
 import math
 from typing import Literal
@@ -47,9 +48,9 @@ class Simulation:
     Reactions change the species label; each particle retains its physical
     properties, matching Java's color change during reaction handling.
 
-    It recomputes all candidate events after each collision, which is simple
-    and suitable for validating the physics before replacing it with an
-    optimized event calendar.
+    The event calendar keeps predictions for unaffected particles and pairs,
+    then recalculates only the events involving particles changed by the last
+    event. ``next_event_bruteforce`` remains available as a correctness oracle.
     """
 
     def __init__(
@@ -70,6 +71,13 @@ class Simulation:
         reaction_rules: Iterable[ReactionRule] | None = None,
     ):
         self.particles = list(particles)
+        self._event_heap: list[tuple] = []
+        self._event_serial = 0
+        self._particle_event_generations = [0] * len(self.particles)
+        self._event_environment_generation = 0
+        self._event_calendar_ready = False
+        self._event_heap_compaction_threshold = 4096
+        self._event_environment_signature = None
         if reaction_rule is not None and reaction_rules is not None:
             raise ValueError("Supply reaction_rule or reaction_rules, not both")
         if reaction_rule is not None:
@@ -357,6 +365,7 @@ class Simulation:
                         "Cannot close the hole while a particle overlaps the divider"
                     )
         self.hole_open = is_open
+        self._rebuild_event_calendar()
 
     def set_piston_target_level(
         self,
@@ -379,6 +388,7 @@ class Simulation:
         self.piston.set_target_level(
             target_level, at_time=self.current_time, speed=speed
         )
+        self._rebuild_event_calendar()
 
     def set_piston_mode(self, mode: PistonMode) -> None:
         """Set the piston thermostat mode without changing its target."""
@@ -640,8 +650,268 @@ class Simulation:
             collision_time, "piston", (particle_index,), axis=axis
         )
 
+    @staticmethod
+    def _event_order_key(event: SimulationEvent) -> tuple:
+        """Match the deterministic tie ordering of the reference search."""
+        return (
+            event.time,
+            {
+                "particle": 0,
+                "piston": 1,
+                "wall": 1,
+                "divider": 1,
+                "well_entry": 1,
+                "well_exit": 1,
+                "wall_well_entry": 1,
+                "wall_well_exit": 1,
+                "edge": 2,
+                "wrap": 3,
+            }[event.kind],
+            event.particle_indices,
+            -1 if event.axis is None else event.axis,
+            () if event.image_offset is None else event.image_offset,
+        )
+
+    def _current_event_environment_signature(self) -> tuple:
+        piston_state = None
+        if self.piston is not None:
+            piston_state = (
+                self.piston.time,
+                self.piston.current_level,
+                self.piston.target_level,
+                self.piston.speed,
+            )
+        return (
+            self.boundary_mode,
+            self.hole_open,
+            self.divider_half_width,
+            self.hole_diameter,
+            self.wall_well_width,
+            self.wall_well_depth,
+            piston_state,
+        )
+
+    def _predict_boundary_events(
+        self, particle_index: int, particle: Particle
+    ) -> list[SimulationEvent]:
+        events: list[SimulationEvent] = []
+        if self.boundary_mode in ("reflecting", "divided"):
+            event_time, axis = particle.predict_wall_collision(self.arena_sizes)
+            if event_time != NO_COLLISION_TIME:
+                events.append(SimulationEvent(event_time, "wall", (particle_index,), axis))
+            piston_event = self._predict_piston_event(particle_index, particle)
+            if piston_event is not None:
+                events.append(piston_event)
+            if (
+                self.wall_well_width is not None
+                and len(particle.position) >= 2
+                and particle.velocity[1] != 0.0
+            ):
+                well_time = particle.time + (
+                    self.wall_well_width - particle.position[1]
+                ) / particle.velocity[1]
+                if well_time > particle.time:
+                    kind: EventKind | None = None
+                    if particle.velocity[1] < 0.0:
+                        kind = "wall_well_entry"
+                    elif particle.position[1] < self.wall_well_width:
+                        kind = "wall_well_exit"
+                    if kind is not None:
+                        events.append(
+                            SimulationEvent(
+                                well_time, kind, (particle_index,), axis=1
+                            )
+                        )
+        if self.boundary_mode == "divided":
+            divider_event = self._divider_event_for(particle_index, particle)
+            if divider_event is not None:
+                events.append(divider_event)
+            if self.hole_diameter is not None and self.hole_open:
+                for edge_position in self._divider_edge_positions():
+                    edge_time = self._predict_fixed_sphere_collision(
+                        particle,
+                        edge_position,
+                        particle.radius + self.divider_half_width,
+                    )
+                    if edge_time != NO_COLLISION_TIME:
+                        events.append(
+                            SimulationEvent(
+                                edge_time,
+                                "edge",
+                                (particle_index,),
+                                obstacle_position=edge_position,
+                            )
+                        )
+        elif self.boundary_mode == "periodic":
+            event_time, axis, wrapped_coordinate = particle.predict_periodic_wrap(
+                self.arena_sizes
+            )
+            if event_time != NO_COLLISION_TIME:
+                events.append(
+                    SimulationEvent(
+                        event_time,
+                        "wrap",
+                        (particle_index,),
+                        axis,
+                        wrapped_coordinate=wrapped_coordinate,
+                    )
+                )
+        return events
+
+    def _predict_pair_events(
+        self, first_index: int, second_index: int
+    ) -> list[SimulationEvent]:
+        first = self.particles[first_index]
+        second = self.particles[second_index]
+        on_opposite_sides = False
+        if self.boundary_mode == "divided":
+            divider_center = self.arena_sizes[0] / 2.0
+            on_opposite_sides = (first.position[0] < divider_center) != (
+                second.position[0] < divider_center
+            )
+            if on_opposite_sides and (
+                self.hole_diameter is None or not self.hole_open
+            ):
+                return []
+
+        if self.boundary_mode in ("reflecting", "divided"):
+            image_offsets = ((0.0,) * len(self.arena_sizes),)
+        else:
+            image_offsets = product(*((-size, 0.0, size) for size in self.arena_sizes))
+
+        collision_events = []
+        for image_offset in image_offsets:
+            collision_time = first.predict_collision_time(
+                second, image_offset=image_offset
+            )
+            if collision_time == NO_COLLISION_TIME:
+                continue
+            if (
+                self.boundary_mode == "divided"
+                and on_opposite_sides
+                and self._collision_is_blocked_by_divider(
+                    first, second, collision_time
+                )
+            ):
+                continue
+            collision_events.append(
+                SimulationEvent(
+                    collision_time,
+                    "particle",
+                    (first_index, second_index),
+                    image_offset=tuple(image_offset),
+                )
+            )
+
+        # Only the first periodic image collision for a pair can be processed;
+        # a later image prediction is invalidated and recalculated afterward.
+        events = [min(collision_events, key=self._event_order_key)] if collision_events else []
+        well_event = self._predict_interaction_well_event(
+            first_index, second_index, first, second
+        )
+        if well_event is not None:
+            well_crosses_solid_divider = (
+                self.boundary_mode == "divided"
+                and on_opposite_sides
+                and self._collision_is_blocked_by_divider(
+                    first, second, well_event.time
+                )
+            )
+            if not well_crosses_solid_divider:
+                events.append(well_event)
+        return events
+
+    def _push_event(self, event: SimulationEvent, *, bulk: bool = False) -> None:
+        particle_generations = tuple(
+            self._particle_event_generations[index]
+            for index in event.particle_indices
+        )
+        entry = (
+            self._event_order_key(event),
+            self._event_serial,
+            event,
+            particle_generations,
+            self._event_environment_generation,
+        )
+        if bulk:
+            self._event_heap.append(entry)
+        else:
+            heapq.heappush(self._event_heap, entry)
+        self._event_serial += 1
+
+    def _event_entry_is_current(self, entry: tuple) -> bool:
+        event = entry[2]
+        if entry[4] != self._event_environment_generation:
+            return False
+        return entry[3] == tuple(
+            self._particle_event_generations[index]
+            for index in event.particle_indices
+        )
+
+    def _rebuild_event_calendar(self) -> None:
+        self._event_heap.clear()
+        self._event_environment_generation += 1
+        for index in range(len(self._particle_event_generations)):
+            self._particle_event_generations[index] += 1
+            for event in self._predict_boundary_events(index, self.particles[index]):
+                self._push_event(event, bulk=True)
+        for first_index in range(len(self.particles)):
+            for second_index in range(first_index + 1, len(self.particles)):
+                for event in self._predict_pair_events(first_index, second_index):
+                    self._push_event(event, bulk=True)
+        heapq.heapify(self._event_heap)
+        self._event_calendar_ready = True
+        self._event_environment_signature = self._current_event_environment_signature()
+        self._event_heap_compaction_threshold = max(4096, 4 * len(self._event_heap))
+
+    def _compact_event_heap(self) -> None:
+        self._event_heap = [
+            entry for entry in self._event_heap if self._event_entry_is_current(entry)
+        ]
+        heapq.heapify(self._event_heap)
+        self._event_heap_compaction_threshold = max(4096, 4 * len(self._event_heap))
+
+    def _refresh_events_for_particles(self, particle_indices: Iterable[int]) -> None:
+        changed = tuple(sorted(set(particle_indices)))
+        if not changed:
+            return
+        for index in changed:
+            self._particle_event_generations[index] += 1
+        for index in changed:
+            for event in self._predict_boundary_events(index, self.particles[index]):
+                self._push_event(event)
+        affected_pairs = {
+            (min(index, other_index), max(index, other_index))
+            for index in changed
+            for other_index in range(len(self.particles))
+            if index != other_index
+        }
+        for first_index, second_index in sorted(affected_pairs):
+            for event in self._predict_pair_events(first_index, second_index):
+                self._push_event(event)
+        if len(self._event_heap) > self._event_heap_compaction_threshold:
+            self._compact_event_heap()
+
+    def _ensure_event_calendar(self) -> None:
+        if (
+            not self._event_calendar_ready
+            or self._event_environment_signature
+            != self._current_event_environment_signature()
+        ):
+            self._rebuild_event_calendar()
+
     def next_event(self) -> SimulationEvent | None:
-        """Return the earliest predicted event without changing particle state."""
+        """Return the earliest valid event from the incrementally updated heap."""
+        self._ensure_event_calendar()
+        while self._event_heap:
+            entry = self._event_heap[0]
+            if self._event_entry_is_current(entry):
+                return entry[2]
+            heapq.heappop(self._event_heap)
+        return None
+
+    def next_event_bruteforce(self) -> SimulationEvent | None:
+        """Reference implementation that recomputes every candidate event."""
         candidates: list[SimulationEvent] = []
 
         for index, particle in enumerate(self.particles):
@@ -910,10 +1180,12 @@ class Simulation:
                 break
             self._process_event(event)
             processed.append(event)
+            self._refresh_events_for_particles(event.particle_indices)
 
         for particle in self.particles:
             particle.move_to_time(target_time)
         if self.piston is not None:
             self.piston.move_to_time(target_time)
         self.current_time = target_time
+        self._event_environment_signature = self._current_event_environment_signature()
         return tuple(processed)
