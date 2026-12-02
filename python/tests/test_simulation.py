@@ -93,6 +93,49 @@ class SimulationEventLoopTests(unittest.TestCase):
         )
         self.assertAlmostEqual(simulation.next_event().time, 32.0)
 
+    def test_simultaneous_two_and_three_dimensional_collisions_match_java_loop(self) -> None:
+        for dimension in (2, 3):
+            if dimension == 2:
+                positions = ((2.0, 2.0), (7.0, 3.0), (2.0, 10.0), (7.0, 11.0))
+                expected_y = (-math.sqrt(3.0) / 2.0, math.sqrt(3.0) / 2.0) * 2
+                expected_x = (-0.5, 0.5) * 2
+                collision_time = (5.0 - math.sqrt(3.0)) / 2.0
+            else:
+                positions = (
+                    (2.0, 2.0, 2.0), (7.0, 3.0, 3.0),
+                    (2.0, 10.0, 10.0), (7.0, 11.0, 11.0),
+                )
+                expected_y = (-math.sqrt(2.0) / 2.0, math.sqrt(2.0) / 2.0) * 2
+                expected_x = (0.0,) * 4
+                collision_time = (5.0 - math.sqrt(2.0)) / 2.0
+            particles = [
+                Particle(position=position, velocity=(1.0,) + (0.0,) * (dimension - 1))
+                if index % 2 == 0
+                else Particle(position=position, velocity=(-1.0,) + (0.0,) * (dimension - 1))
+                for index, position in enumerate(positions)
+            ]
+            simulation = Simulation(particles, (20.0,) * dimension)
+
+            early_events = simulation.advance_to(collision_time - 1.0e-8)
+            self.assertEqual(early_events, ())
+            self.assertEqual(
+                [particle.velocity[0] for particle in particles],
+                [1.0, -1.0, 1.0, -1.0],
+            )
+            events = simulation.advance_to(collision_time + 1.0e-8)
+
+            self.assertEqual(
+                [(event.kind, event.particle_indices) for event in events],
+                [("particle", (0, 1)), ("particle", (2, 3))],
+            )
+            for event in events:
+                self.assertAlmostEqual(event.time, collision_time, places=12)
+            for index, particle in enumerate(particles):
+                self.assertAlmostEqual(particle.velocity[0], expected_x[index], places=12)
+                self.assertAlmostEqual(particle.velocity[1], expected_y[index], places=12)
+                if dimension == 3:
+                    self.assertAlmostEqual(particle.velocity[2], expected_y[index], places=12)
+
     def test_simulation_applies_reaction_rule_at_particle_collision(self) -> None:
         first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5)
         second = Particle(position=(8.0,), velocity=(-1.0,), radius=0.5)
@@ -106,6 +149,40 @@ class SimulationEventLoopTests(unittest.TestCase):
 
         self.assertEqual([(event.kind, event.time) for event in events], [("particle", 1.25)])
         self.assertEqual((first.species, second.species), ("blue", "blue"))
+
+    def test_forward_reaction_wall_bounces_and_reverse_reaction_match_java_loop(self) -> None:
+        first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5)
+        second = Particle(position=(8.0,), velocity=(-1.0,), radius=0.5)
+        simulation = Simulation(
+            [first, second],
+            (20.0,),
+            reaction_rule=ReactionRule(1.0e-6, 0.25e-6),
+        )
+
+        forward_events = simulation.advance_to(1.25)
+
+        self.assertEqual(
+            [(event.kind, event.time) for event in forward_events],
+            [("particle", 1.25)],
+        )
+        self.assertEqual((first.species, second.species), ("blue", "blue"))
+        self.assertAlmostEqual(first.velocity[0], -0.802775637586342, places=12)
+        self.assertAlmostEqual(second.velocity[0], 2.80277563758634, places=12)
+
+        later_events = simulation.advance_to(12.0)
+
+        self.assertEqual(
+            [event.kind for event in later_events],
+            ["wall", "wall", "particle"],
+        )
+        self.assertAlmostEqual(later_events[0].time, 5.799061947384371, places=12)
+        self.assertAlmostEqual(later_events[1].time, 7.78980982256121, places=12)
+        self.assertAlmostEqual(later_events[2].time, 11.234603532860817, places=12)
+        self.assertEqual((first.species, second.species), ("red", "red"))
+        self.assertEqual(first.velocity, (-3.0,))
+        self.assertEqual(second.velocity, (1.0,))
+        self.assertAlmostEqual(first.position[0], 0.9692070657216387, places=12)
+        self.assertAlmostEqual(second.position[0], 5.0307929342783595, places=12)
 
     def test_simulation_collides_particles_with_different_physical_types(self) -> None:
         heavy = Particle(
@@ -739,6 +816,137 @@ class SimulationEventLoopTests(unittest.TestCase):
         )
         self.assertLess(particle.velocity[0], 0.0)
         self.assertNotEqual(particle.velocity[1], 0.0)
+
+    def test_divider_hole_modes_match_java_in_2d_and_3d(self) -> None:
+        scale = 1.0e-9
+        expected_edge = {
+            2: {
+                "y": 6.6,
+                "time": 2.461483519286548,
+                "position": (4.461483519286548, 6.6),
+                "velocity": (0.7422222222222207, -0.6701538426656289),
+            },
+            3: {
+                "y": 7.9,
+                "time": 1.5033370452904227,
+                "position": (3.503337045290423, 7.9, 5.0),
+                "velocity": (-0.9911111111111115, -0.13303670708529466, 0.0),
+            },
+        }
+
+        for dimension in (2, 3):
+            with self.subTest(dimension=dimension):
+                through = Particle(
+                    position=(2.0 * scale, 5.0 * scale)
+                    + ((5.0 * scale,) if dimension == 3 else ()),
+                    velocity=(scale, 0.0) + ((0.0,) if dimension == 3 else ()),
+                    radius=0.5 * scale,
+                )
+                simulation = Simulation(
+                    [through],
+                    (10.0 * scale,) * dimension,
+                    boundary_mode="divided",
+                    divider_half_width=scale,
+                    hole_diameter=4.0 * scale,
+                )
+                event = simulation.next_event()
+                self.assert_events_match_with_tolerance(
+                    event, simulation.next_event_bruteforce()
+                )
+                self.assertIsNotNone(event)
+                self.assertEqual((event.kind, event.axis), ("wall", 0))
+                self.assertAlmostEqual(event.time, 7.5, places=12)
+                simulation.advance_to(4.0)
+                self.assert_vector_almost_equal(
+                    tuple(value / scale for value in through.position),
+                    (6.0, 5.0) + ((5.0,) if dimension == 3 else ()),
+                )
+                self.assert_events_match_with_tolerance(
+                    simulation.next_event(), simulation.next_event_bruteforce()
+                )
+
+                solid = Particle(
+                    position=(2.0 * scale, 8.1 * scale)
+                    + ((5.0 * scale,) if dimension == 3 else ()),
+                    velocity=(scale, 0.0) + ((0.0,) if dimension == 3 else ()),
+                    radius=0.5 * scale,
+                )
+                solid_simulation = Simulation(
+                    [solid],
+                    (10.0 * scale,) * dimension,
+                    boundary_mode="divided",
+                    divider_half_width=scale,
+                    hole_diameter=4.0 * scale,
+                )
+                solid_event = solid_simulation.next_event()
+                self.assert_events_match_with_tolerance(
+                    solid_event, solid_simulation.next_event_bruteforce()
+                )
+                self.assertIsNotNone(solid_event)
+                self.assertEqual((solid_event.kind, solid_event.side), ("divider", "left"))
+                self.assertAlmostEqual(solid_event.time, 1.5, places=12)
+                solid_simulation.advance_to(solid_event.time)
+                self.assert_vector_almost_equal(
+                    tuple(value / scale for value in solid.position),
+                    (3.5, 8.1) + ((5.0,) if dimension == 3 else ()),
+                )
+                self.assert_vector_almost_equal(
+                    tuple(value / scale for value in solid.velocity),
+                    (-1.0, 0.0) + ((0.0,) if dimension == 3 else ()),
+                )
+
+                edge_reference = expected_edge[dimension]
+                edge = Particle(
+                    position=(2.0 * scale, edge_reference["y"] * scale)
+                    + ((5.0 * scale,) if dimension == 3 else ()),
+                    velocity=(scale, 0.0) + ((0.0,) if dimension == 3 else ()),
+                    radius=0.5 * scale,
+                )
+                edge_simulation = Simulation(
+                    [edge],
+                    (10.0 * scale,) * dimension,
+                    boundary_mode="divided",
+                    divider_half_width=scale,
+                    hole_diameter=4.0 * scale,
+                )
+                edge_event = edge_simulation.next_event()
+                self.assert_events_match_with_tolerance(
+                    edge_event, edge_simulation.next_event_bruteforce()
+                )
+                self.assertIsNotNone(edge_event)
+                self.assertEqual(edge_event.kind, "edge")
+                self.assertAlmostEqual(edge_event.time, edge_reference["time"], places=12)
+                edge_simulation.advance_to(edge_event.time)
+                self.assert_vector_almost_equal(
+                    tuple(value / scale for value in edge.position),
+                    edge_reference["position"],
+                )
+                self.assert_vector_almost_equal(
+                    tuple(value / scale for value in edge.velocity),
+                    edge_reference["velocity"],
+                )
+
+                closed = Particle(
+                    position=(2.0 * scale, 5.0 * scale)
+                    + ((5.0 * scale,) if dimension == 3 else ()),
+                    velocity=(scale, 0.0) + ((0.0,) if dimension == 3 else ()),
+                    radius=0.5 * scale,
+                )
+                closed_simulation = Simulation(
+                    [closed],
+                    (10.0 * scale,) * dimension,
+                    boundary_mode="divided",
+                    divider_half_width=scale,
+                    hole_diameter=4.0 * scale,
+                )
+                closed_simulation.set_hole_open(False)
+                closed_event = closed_simulation.next_event()
+                self.assert_events_match_with_tolerance(
+                    closed_event, closed_simulation.next_event_bruteforce()
+                )
+                self.assertIsNotNone(closed_event)
+                self.assertEqual((closed_event.kind, closed_event.side), ("divider", "left"))
+                self.assertAlmostEqual(closed_event.time, 1.5, places=12)
 
     def test_closing_and_reopening_hole_recomputes_next_event(self) -> None:
         particle = Particle(position=(2.0, 5.0), velocity=(1.0, 0.0), radius=0.5)

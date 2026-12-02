@@ -20,6 +20,8 @@ This checklist tracks feature parity between the Java application and the Python
 - [x] Compare 1D/2D/3D piston prediction when the piston stops before a particle catches it, an exact piston/wall event tie, and a particle moving away from the piston against Java's particle boundary predictor.
 - [x] Compare Java Calendar boundary-row selection and rescheduling after piston/wall events with Python event processing for controlled 1D/2D/3D cases.
 - [x] Exercise the full Java `Physics.advanceToTime` loop after piston target changes and with multiple particles. The Java and Python comparison processes a particle collision, changes the piston target, then processes a piston collision, a rescheduled particle collision, and a wall collision (`ParticleMovementHarness.testPhysicsAdvanceLoopAfterPistonTargetChanges` and `test_multi_particle_piston_target_change_matches_java_advance_loop`).
+- [x] Compare full Java/Python event-loop handling of simultaneous 2D and 3D particle collisions. The tests verify the collisions are not processed before their predicted time, both equal-time pairs are processed, and the post-collision velocities match (`ParticleMovementHarness.testPhysicsAdvanceLoopForSimultaneousParticleCollisions` and `test_simultaneous_two_and_three_dimensional_collisions_match_java_loop`).
+- [x] Compare a forward reaction, subsequent wall bounces, and reverse reaction through the full Java/Python event loops. The checks record the event times, intermediate species and velocities, and final positions and velocities (`ParticleMovementHarness.testPhysicsAdvanceLoopForwardAndReverseReaction` and `test_forward_reaction_wall_bounces_and_reverse_reaction_match_java_loop`).
 - [x] Port and compare Java's periodic finite-system correction for predicted average kinetic energy in 1D/2D/3D.
 - [x] Port and compare Java's finite-system correction for kinetic-energy width in 1D/2D/3D.
 - [x] Port and compare Java's finite-system corrected average-speed prediction in 1D/2D/3D.
@@ -45,6 +47,7 @@ This checklist tracks feature parity between the Java application and the Python
 - [x] Match Java's 2D/3D attractive pair-well entry, exit, and insufficient-energy reflection cases, including event times and both particles' positions and velocities; expected values are recorded in `test_energy_well_entry_and_exit_match_java_in_2d_and_3d` with 1e-11 component and 1e-12 time tolerances.
 - [x] Match Java's 2D attractive wall-well exit case, including event time, final position, and velocity change; expected values are recorded in `test_attractive_wall_well_exit_matches_java_velocity_change`.
 - [x] Match Java's 2D/3D divider impact times, positions, and tangent velocities with the Java divider half-width; expected values are recorded in `test_divider_impacts_match_java_in_2d_and_3d`.
+- [x] Match Java's scaled 2D/3D divider-hole passage, solid-barrier, closed-hole, and edge-reflection cases; expected times and post-impact states are recorded in `test_divider_hole_modes_match_java_in_2d_and_3d`.
 - [ ] Record expected outputs and comparison tolerances. Floating-point results can differ by tiny rounding amounts even when both implementations use the same equations.
 - [ ] Run the full Java and Python comparison suite after each physics feature is ported.
 

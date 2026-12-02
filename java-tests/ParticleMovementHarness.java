@@ -65,6 +65,8 @@ public final class ParticleMovementHarness {
         testOneDimensionalIsothermalPistonAndThermostat();
         testOneDimensionalPistonEventOrdering();
         testPhysicsAdvanceLoopAfterPistonTargetChanges();
+        testPhysicsAdvanceLoopForSimultaneousParticleCollisions();
+        testPhysicsAdvanceLoopForwardAndReverseReaction();
         testFiniteSystemKineticEnergyCorrection();
         testTwoDimensionalIsothermalPistonAndThermostat();
         testThreeDimensionalIsothermalPistonAndThermostat();
@@ -74,6 +76,7 @@ public final class ParticleMovementHarness {
         testTwoDimensionalDividerHandling();
         testThreeDimensionalDividerHandling();
         testTwoDimensionalDividerHole();
+        testScaledDividerHoleParity();
 
         System.out.println("All Java particle movement checks passed.");
     }
@@ -1071,6 +1074,243 @@ public final class ParticleMovementHarness {
                 + "t=15 p=(8,24) v=(6,0) piston=35");
     }
 
+    private static void testPhysicsAdvanceLoopForSimultaneousParticleCollisions() {
+        for (int dimension : new int[]{2, 3}) {
+            final ParticleType particleType = new ParticleType(
+                    1.0, 1.0, Color.RED, "simultaneous-collision-loop");
+            final double[][] positions = dimension == 2
+                    ? new double[][]{
+                        {2.0, 2.0, 0.0}, {7.0, 3.0, 0.0},
+                        {2.0, 10.0, 0.0}, {7.0, 11.0, 0.0}}
+                    : new double[][]{
+                        {2.0, 2.0, 2.0}, {7.0, 3.0, 3.0},
+                        {2.0, 10.0, 10.0}, {7.0, 11.0, 11.0}};
+            final double[][] velocities = dimension == 2
+                    ? new double[][]{
+                        {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0},
+                        {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}}
+                    : new double[][]{
+                        {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0},
+                        {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}};
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                        }
+                        if ("getDimension".equals(name)) {
+                            return dimension;
+                        }
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) {
+                            return 20.0;
+                        }
+                        if ("getNumberOfParticleTypes".equals(name)) {
+                            return 1;
+                        }
+                        if ("getParticleType".equals(name)) {
+                            return particleType;
+                        }
+                        if ("getNumberOfParticles".equals(name)) {
+                            return positions.length;
+                        }
+                        if ("getParticlePosition".equals(name)) {
+                            return positions[(Integer) args[1]];
+                        }
+                        if ("getParticleVelocity".equals(name)) {
+                            return velocities[(Integer) args[1]];
+                        }
+                        if ("getRecordedStatistics".equals(name)) {
+                            return new StatisticID[0];
+                        }
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            Physics physics = new Physics(
+                    new SimulationInfo(supplier), new StatSettingsInfo());
+            double collisionTime = dimension == 2
+                    ? (5.0 - Math.sqrt(3.0)) / 2.0
+                    : (5.0 - Math.sqrt(2.0)) / 2.0;
+            double epsilon = 1.0e-8;
+            physics.setFrameDuration(collisionTime - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            physics.advanceToNextFrame();
+
+            Particle[] beforeCollision = physics.getParticles();
+            for (int i = 0; i < beforeCollision.length; i++) {
+                assertClose("simultaneous collision must not occur early " + dimension
+                                + "D particle " + i,
+                        beforeCollision[i].getXVel(), velocities[i][0]);
+            }
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] afterCollision = physics.getParticles();
+            double[] expectedY = dimension == 2
+                    ? new double[]{-Math.sqrt(3.0) / 2.0, Math.sqrt(3.0) / 2.0,
+                        -Math.sqrt(3.0) / 2.0, Math.sqrt(3.0) / 2.0}
+                    : new double[]{-Math.sqrt(2.0) / 2.0, Math.sqrt(2.0) / 2.0,
+                        -Math.sqrt(2.0) / 2.0, Math.sqrt(2.0) / 2.0};
+            double[] expectedX = dimension == 2
+                    ? new double[]{-0.5, 0.5, -0.5, 0.5}
+                    : new double[]{0.0, 0.0, 0.0, 0.0};
+            for (int i = 0; i < afterCollision.length; i++) {
+                assertClose("simultaneous collision x velocity " + dimension
+                                + "D particle " + i,
+                        afterCollision[i].getXVel(), expectedX[i]);
+                assertClose("simultaneous collision y velocity " + dimension
+                                + "D particle " + i,
+                        afterCollision[i].getYVel(), expectedY[i]);
+                if (dimension == 3) {
+                    assertClose("simultaneous collision z velocity particle " + i,
+                            afterCollision[i].getZVel(), expectedY[i]);
+                }
+            }
+            assertClose("full-loop collision time " + dimension + "D",
+                    physics.getTime(), collisionTime + epsilon);
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD simultaneous particle collisions PASS: "
+                            + "predicted time=%.12f; both pairs processed%n",
+                    dimension, collisionTime);
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopForwardAndReverseReaction() {
+        final ParticleType reactant = new ParticleType(1.0, 0.5, Color.RED, "reactant");
+        final ParticleType product = new ParticleType(1.0, 0.5, Color.BLUE, "product");
+        final double forwardActivationEnergy = 1.0e-6;
+        final double reverseActivationEnergy = 0.25e-6;
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                    }
+                    if ("getDimension".equals(name)) return 1;
+                    if ("getArenaXSize".equals(name)) return 20.0;
+                    if ("getNumberOfParticleTypes".equals(name)) return 2;
+                    if ("getParticleType".equals(name)) {
+                        return ((Integer) args[0]) == 0 ? reactant : product;
+                    }
+                    if ("getNumberOfParticles".equals(name)) {
+                        return ((Integer) args[0]) == 0 ? 2 : 0;
+                    }
+                    if ("getParticlePosition".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 2.0 : 8.0, 0.0, 0.0};
+                    }
+                    if ("getParticleVelocity".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 3.0 : -1.0, 0.0, 0.0};
+                    }
+                    if ("isReactionModeSelected".equals(name)) return true;
+                    if ("getNumberOfReactionRelationships".equals(name)) return 1;
+                    if ("getReactionRelationship".equals(name)) {
+                        return new ReactionRelationship(
+                                reactant, product, forwardActivationEnergy,
+                                reverseActivationEnergy, false, false);
+                    }
+                    if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) return false;
+                    if (returnType == int.class) return 0;
+                    if (returnType == double.class) return 0.0;
+                    return null;
+                });
+        Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+        physics.advanceToNextFrame();
+        physics.setFrameDuration(1.25, Time.SECOND);
+        physics.advanceToNextFrame();
+
+        Particle[] afterForwardReaction = physics.getParticles();
+        if (!afterForwardReaction[0].getDisplayColor().equals(Color.BLUE)
+                || !afterForwardReaction[1].getDisplayColor().equals(Color.BLUE)) {
+            throw new AssertionError("full-loop forward reaction did not produce blue particles");
+        }
+        assertClose("full-loop forward reaction time", physics.getTime(), 1.25);
+        double deltaEnergy = Units.convert(
+                Units.Energy.KILOJOULE_PER_MOLE,
+                Units.Energy.AMU_JOULE,
+                forwardActivationEnergy - reverseActivationEnergy);
+        double postRelativeSpeed = Math.sqrt(16.0 - 2.0 * deltaEnergy / 0.5);
+        assertClose("full-loop forward reaction first velocity",
+                afterForwardReaction[0].getXVel(), (2.0 - postRelativeSpeed) / 2.0);
+        assertClose("full-loop forward reaction second velocity",
+                afterForwardReaction[1].getXVel(), (2.0 + postRelativeSpeed) / 2.0);
+
+        final double secondWallTime = 5.799061947384371;
+        final double firstWallTime = 7.78980982256121;
+        final double reverseReactionTime = 11.234603532860817;
+        final double epsilon = 1.0e-8;
+
+        physics.setFrameDuration(secondWallTime - 1.25 - epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeSecondWall = physics.getParticles();
+        assertClose("full-loop before second wall time", physics.getTime(), secondWallTime - epsilon);
+        if (beforeSecondWall[1].getXVel() <= 0.0) {
+            throw new AssertionError("second particle hit the wall before its predicted time");
+        }
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterSecondWall = physics.getParticles();
+        if (afterSecondWall[1].getXVel() >= 0.0) {
+            throw new AssertionError("second particle did not reflect at the predicted wall time");
+        }
+
+        physics.setFrameDuration(firstWallTime - secondWallTime - 2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeFirstWall = physics.getParticles();
+        assertClose("full-loop before first wall time", physics.getTime(), firstWallTime - epsilon);
+        if (beforeFirstWall[0].getXVel() >= 0.0) {
+            throw new AssertionError("first particle hit the wall before its predicted time");
+        }
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterFirstWall = physics.getParticles();
+        if (afterFirstWall[0].getXVel() <= 0.0) {
+            throw new AssertionError("first particle did not reflect at the predicted wall time");
+        }
+
+        physics.setFrameDuration(
+                reverseReactionTime - firstWallTime - 2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeReverseReaction = physics.getParticles();
+        assertClose("full-loop before reverse reaction time",
+                physics.getTime(), reverseReactionTime - epsilon);
+        if (!beforeReverseReaction[0].getDisplayColor().equals(Color.BLUE)
+                || !beforeReverseReaction[1].getDisplayColor().equals(Color.BLUE)) {
+            throw new AssertionError("reverse reaction occurred before its predicted time");
+        }
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterReverseReaction = physics.getParticles();
+        if (!afterReverseReaction[0].getDisplayColor().equals(Color.RED)
+                || !afterReverseReaction[1].getDisplayColor().equals(Color.RED)) {
+            throw new AssertionError("full-loop reverse reaction did not restore red particles");
+        }
+        physics.setFrameDuration(12.0 - reverseReactionTime - epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        assertClose("full-loop reaction return time", physics.getTime(), 12.0);
+        assertClose("full-loop reaction final first position",
+                afterReverseReaction[0].getX(), 0.9692070657216387);
+        assertClose("full-loop reaction final second position",
+                afterReverseReaction[1].getX(), 5.0307929342783595);
+        assertClose("full-loop reaction final first velocity",
+                afterReverseReaction[0].getXVel(), -3.0);
+        assertClose("full-loop reaction final second velocity",
+                afterReverseReaction[1].getXVel(), 1.0);
+        System.out.println(
+                "Physics.advanceToTime forward/wall/reverse reaction PASS: "
+                        + "events at 1.25, 5.799061947384, 7.789809822561, 11.234603532861; "
+                        + "final red velocities=(-3, 1)");
+    }
+
     private static void testFiniteSystemKineticEnergyCorrection() {
         double temperature = 300.0;
         double particleMassKg = 2.0e-26;
@@ -1445,6 +1685,117 @@ public final class ParticleMovementHarness {
         }
         System.out.println(
                 "2D divider hole PASS: passage, solid divider, edge reflection, open/closed state");
+    }
+
+    private static void testScaledDividerHoleParity() {
+        final double scale = 1.0e-9;
+        final double arenaLength = 10.0 * scale;
+        final double particleRadius = 0.5 * scale;
+        final double holeDiameter = 4.0 * scale;
+        ParticleType particleType = new ParticleType(1.0, particleRadius, Color.RED, "hole-parity");
+
+        SimulationInfo info2D = createSimulationInfo(
+                particleType, 2, arenaLength, arenaLength, arenaLength,
+                SimulationInfo.ArenaType.DIVIDED_ARENA_WITH_HOLE,
+                holeDiameter, true);
+        Particle2D through2D = new Particle2D(
+                new double[]{2.0 * scale, 5.0 * scale},
+                new double[]{scale, 0.0}, 0.0, particleType, info2D);
+        EventInfo throughEvent2D = through2D.predBoundaryCol(null, true);
+        if (throughEvent2D.colType != Collision.WALL || throughEvent2D.side != Wall.RIGHT) {
+            throw new AssertionError("2D centered particle should pass through the open hole");
+        }
+        assertClose("2D hole passage event time", throughEvent2D.colTime, 7.5);
+        through2D.moveToTime(4.0);
+        assertClose("2D hole passage x", through2D.getX(), 6.0 * scale);
+        assertClose("2D hole passage y", through2D.getY(), 5.0 * scale);
+
+        Particle2D solid2D = new Particle2D(
+                new double[]{2.0 * scale, 8.1 * scale},
+                new double[]{scale, 0.0}, 0.0, particleType, info2D);
+        EventInfo solidEvent2D = solid2D.predBoundaryCol(null, true);
+        if (solidEvent2D.colType != Collision.BARRIER || solidEvent2D.side != Wall.LEFT) {
+            throw new AssertionError("2D particle outside the opening should hit the divider");
+        }
+        assertClose("2D solid divider event time", solidEvent2D.colTime, 1.5);
+        solid2D.boundaryCollide(solidEvent2D, null, new Thermostat(false));
+        assertClose("2D solid divider x", solid2D.getX(), 3.5 * scale);
+        assertClose("2D solid divider vx", solid2D.getXVel(), -scale);
+
+        Particle2D edge2D = new Particle2D(
+                new double[]{2.0 * scale, 6.6 * scale},
+                new double[]{scale, 0.0}, 0.0, particleType, info2D);
+        EventInfo edgeEvent2D = edge2D.predBoundaryCol(null, true);
+        if (edgeEvent2D.colType != Collision.EDGE) {
+            throw new AssertionError("2D near-edge trajectory should hit the hole edge");
+        }
+        assertClose("2D hole edge event time", edgeEvent2D.colTime, 2.461483519286548);
+        edge2D.boundaryCollide(edgeEvent2D, null, new Thermostat(false));
+        assertClose("2D hole edge vx", edge2D.getXVel(), 0.7422222222222207 * scale);
+        assertClose("2D hole edge vy", edge2D.getYVel(), -0.6701538426656289 * scale);
+
+        Particle2D closed2D = new Particle2D(
+                new double[]{2.0 * scale, 5.0 * scale},
+                new double[]{scale, 0.0}, 0.0, particleType, info2D);
+        EventInfo closedEvent2D = closed2D.predBoundaryCol(null, false);
+        if (closedEvent2D.colType != Collision.BARRIER || closedEvent2D.side != Wall.LEFT) {
+            throw new AssertionError("closed 2D hole should act as a solid divider");
+        }
+        assertClose("2D closed-hole event time", closedEvent2D.colTime, 1.5);
+
+        SimulationInfo info3D = createSimulationInfo(
+                particleType, 3, arenaLength, arenaLength, arenaLength,
+                SimulationInfo.ArenaType.DIVIDED_ARENA_WITH_HOLE,
+                holeDiameter, true);
+        Particle3D through3D = new Particle3D(
+                new double[]{2.0 * scale, 5.0 * scale, 5.0 * scale},
+                new double[]{scale, 0.0, 0.0}, 0.0, particleType, info3D);
+        EventInfo throughEvent3D = through3D.predBoundaryCol(null, true);
+        if (throughEvent3D.colType != Collision.WALL || throughEvent3D.side != Wall.RIGHT) {
+            throw new AssertionError("3D centered particle should pass through the open hole");
+        }
+        assertClose("3D hole passage event time", throughEvent3D.colTime, 7.5);
+        through3D.moveToTime(4.0);
+        assertClose("3D hole passage x", through3D.getX(), 6.0 * scale);
+        assertClose("3D hole passage y", through3D.getY(), 5.0 * scale);
+        assertClose("3D hole passage z", through3D.getZ(), 5.0 * scale);
+
+        Particle3D solid3D = new Particle3D(
+                new double[]{2.0 * scale, 8.1 * scale, 5.0 * scale},
+                new double[]{scale, 0.0, 0.0}, 0.0, particleType, info3D);
+        EventInfo solidEvent3D = solid3D.predBoundaryCol(null, true);
+        if (solidEvent3D.colType != Collision.BARRIER || solidEvent3D.side != Wall.LEFT) {
+            throw new AssertionError("3D particle outside the opening should hit the divider");
+        }
+        assertClose("3D solid divider event time", solidEvent3D.colTime, 1.5);
+        solid3D.boundaryCollide(solidEvent3D, null, new Thermostat(false));
+        assertClose("3D solid divider x", solid3D.getX(), 3.5 * scale);
+        assertClose("3D solid divider vx", solid3D.getXVel(), -scale);
+
+        Particle3D edge3D = new Particle3D(
+                new double[]{2.0 * scale, 7.9 * scale, 5.0 * scale},
+                new double[]{scale, 0.0, 0.0}, 0.0, particleType, info3D);
+        EventInfo edgeEvent3D = edge3D.predBoundaryCol(null, true);
+        if (edgeEvent3D.colType != Collision.EDGE) {
+            throw new AssertionError("3D near-edge trajectory should hit the hole edge");
+        }
+        assertClose("3D hole edge event time", edgeEvent3D.colTime, 1.5033370452904227);
+        edge3D.boundaryCollide(edgeEvent3D, null, new Thermostat(false));
+        assertClose("3D hole edge vx", edge3D.getXVel(), -0.9911111111111115 * scale);
+        assertClose("3D hole edge vy", edge3D.getYVel(), -0.13303670708529466 * scale);
+
+        Particle3D closed3D = new Particle3D(
+                new double[]{2.0 * scale, 5.0 * scale, 5.0 * scale},
+                new double[]{scale, 0.0, 0.0}, 0.0, particleType, info3D);
+        EventInfo closedEvent3D = closed3D.predBoundaryCol(null, false);
+        if (closedEvent3D.colType != Collision.BARRIER || closedEvent3D.side != Wall.LEFT) {
+            throw new AssertionError("closed 3D hole should act as a solid divider");
+        }
+        assertClose("3D closed-hole event time", closedEvent3D.colTime, 1.5);
+
+        System.out.println(
+                "Scaled divider-hole parity PASS: open passage, solid barrier, edge reflection, "
+                + "and closed hole in 2D/3D");
     }
 
     private static SimulationInfo createReflectingSimulationInfo(
