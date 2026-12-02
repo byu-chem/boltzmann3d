@@ -65,8 +65,18 @@ public final class ParticleMovementHarness {
         testOneDimensionalIsothermalPistonAndThermostat();
         testOneDimensionalPistonEventOrdering();
         testPhysicsAdvanceLoopAfterPistonTargetChanges();
+        testPhysicsAdvanceLoopIsothermalPistonAndThermostat();
+        testPhysicsAdvanceLoopExactPistonWallTie();
+        testPhysicsAdvanceLoopSimultaneousCornerWallCollisions();
         testPhysicsAdvanceLoopForSimultaneousParticleCollisions();
+        testPhysicsAdvanceLoopParticleCollisionTiedWithDivider();
+        testPhysicsAdvanceLoopThreeParticleSimultaneousCollision();
         testPhysicsAdvanceLoopForwardAndReverseReaction();
+        testPhysicsAdvanceLoopParticleWallExactTie();
+        testPhysicsAdvanceLoopPeriodicWrapThenCollision();
+        testPhysicsAdvanceLoopPairWellEntryAndExit();
+        testPhysicsAdvanceLoopWallWellAndReservoir();
+        testPhysicsAdvanceLoopDividerHoleModes();
         testFiniteSystemKineticEnergyCorrection();
         testTwoDimensionalIsothermalPistonAndThermostat();
         testThreeDimensionalIsothermalPistonAndThermostat();
@@ -1074,6 +1084,261 @@ public final class ParticleMovementHarness {
                 + "t=15 p=(8,24) v=(6,0) piston=35");
     }
 
+    private static void testPhysicsAdvanceLoopIsothermalPistonAndThermostat() {
+        final double epsilon = 1.0e-8;
+        final double pistonTime = 14.0 / 3.0;
+        final double wallTime = 6.4;
+        final double pistonDeltaKE = Units.convert(
+                Energy.AMU_JOULE, Energy.JOULE, 12.0);
+        final double wallDeltaKE = Units.convert(
+                Energy.AMU_JOULE, Energy.JOULE, 5.75);
+        for (int dimension : new int[]{1, 2, 3}) {
+            final ParticleType particleType = new ParticleType(
+                    1.0, 1.0, Color.RED, "isothermal-loop");
+            final int pistonAxis = dimension == 1 ? 0 : 1;
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.MOVABLE_PISTON;
+                        }
+                        if ("getDimension".equals(name)) return dimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 20.0;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return 1;
+                        if ("getParticlePosition".equals(name)) {
+                            return dimension == 1
+                                    ? new double[]{5.0, 0.0, 0.0}
+                                    : dimension == 2
+                                            ? new double[]{5.0, 5.0, 0.0}
+                                            : new double[]{5.0, 5.0, 5.0};
+                        }
+                        if ("getParticleVelocity".equals(name)) {
+                            return dimension == 1
+                                    ? new double[]{1.0, 0.0, 0.0}
+                                    : dimension == 2
+                                            ? new double[]{0.5, 1.0, 0.0}
+                                            : new double[]{0.5, 1.0, 0.25};
+                        }
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            SimulationInfo simulationInfo = new SimulationInfo(supplier);
+            simulationInfo.maxPistonLevel = 0.5;
+            Physics physics = new Physics(simulationInfo, new StatSettingsInfo());
+            physics.AdjustPistonLevel(
+                    0.5, Piston.PistonMode.ISOTHERMAL, 2.0);
+            physics.advanceToNextFrame();
+
+            physics.setFrameDuration(pistonTime - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle particle = physics.getParticles()[0];
+            assertClose("isothermal piston not early " + dimension + "D",
+                    physics.getTime(), pistonTime - epsilon);
+            assertClose("pre-piston velocity " + dimension + "D",
+                    velocityAxis(particle, pistonAxis), 1.0);
+            assertCloseRelative("pre-piston thermostat energy " + dimension + "D",
+                    physics.getThermostat().getDeltaKE(), 0.0);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("isothermal piston time " + dimension + "D",
+                    physics.getTime(), pistonTime + epsilon);
+            assertClose("isothermal piston normal velocity " + dimension + "D",
+                    velocityAxis(particle, pistonAxis), -5.0);
+            assertCloseRelative("isothermal piston accumulated energy " + dimension + "D",
+                    physics.getThermostat().getDeltaKE(), pistonDeltaKE);
+
+            physics.setFrameDuration(wallTime - pistonTime - 2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("thermostat wall not early " + dimension + "D",
+                    physics.getTime(), wallTime - epsilon);
+            assertClose("pre-wall normal velocity " + dimension + "D",
+                    velocityAxis(particle, pistonAxis), -5.0);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            double thermostatWallVelocity = Math.sqrt(12.5);
+            assertClose("thermostat wall time " + dimension + "D",
+                    physics.getTime(), wallTime + epsilon);
+            assertClose("thermostat wall normal velocity " + dimension + "D",
+                    velocityAxis(particle, pistonAxis), thermostatWallVelocity);
+            assertCloseRelative("post-wall accumulated energy " + dimension + "D",
+                    physics.getThermostat().getDeltaKE(), wallDeltaKE);
+            if (dimension == 1) {
+                assertClose("1D thermostat wall position", particle.getX(),
+                        1.0 + thermostatWallVelocity * epsilon);
+            } else {
+                assertClose("multi-D thermostat wall x",
+                        particle.getX(), 8.2 + 0.5 * epsilon);
+                assertClose("multi-D thermostat wall y",
+                        particle.getY(), 1.0 + thermostatWallVelocity * epsilon);
+                if (dimension == 3) {
+                    assertClose("3D thermostat wall z",
+                            particle.getZ(), 6.6 + 0.25 * epsilon);
+                }
+            }
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD isothermal-piston/thermostat PASS: "
+                            + "piston=%.12f wall=%.12f deltaKE=%.12g J%n",
+                    dimension, pistonTime, wallTime,
+                    physics.getThermostat().getDeltaKE());
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopExactPistonWallTie() {
+        final double epsilon = 1.0e-8;
+        for (int dimension : new int[]{1, 2, 3}) {
+            final ParticleType particleType = new ParticleType(
+                    1.0, 1.0, Color.RED, "piston-wall-tie-loop");
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.MOVABLE_PISTON;
+                        }
+                        if ("getDimension".equals(name)) return dimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 20.0;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return 1;
+                        if ("getParticlePosition".equals(name)) {
+                            return dimension == 1
+                                    ? new double[]{5.0, 0.0, 0.0}
+                                    : dimension == 2
+                                            ? new double[]{5.0, 5.0, 0.0}
+                                            : new double[]{5.0, 5.0, 5.0};
+                        }
+                        if ("getParticleVelocity".equals(name)) {
+                            return dimension == 1
+                                    ? new double[]{1.0, 0.0, 0.0}
+                                    : new double[]{0.0, 1.0, 0.0};
+                        }
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            SimulationInfo simulationInfo = new SimulationInfo(supplier);
+            simulationInfo.maxPistonLevel = 0.5;
+            Physics physics = new Physics(simulationInfo, new StatSettingsInfo());
+            physics.getPiston().setCurLevel(0.5);
+            physics.AdjustPistonLevel(0.0, Piston.PistonMode.ADIABATIC, 2.0);
+            physics.advanceToNextFrame();
+
+            physics.setFrameDuration(14.0 - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle particle = physics.getParticles()[0];
+            assertClose("piston/wall tie not early " + dimension + "D",
+                    physics.getTime(), 14.0 - epsilon);
+            assertClose("piston/wall pre-tie position " + dimension + "D",
+                    positionAxis(particle, dimension == 1 ? 0 : 1), 19.0 - epsilon);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("piston/wall tie time " + dimension + "D",
+                    physics.getTime(), 14.0 + epsilon);
+            assertClose("wall wins piston tie " + dimension + "D",
+                    velocityAxis(particle, dimension == 1 ? 0 : 1), -1.0);
+            assertClose("post-tie position " + dimension + "D",
+                    positionAxis(particle, dimension == 1 ? 0 : 1), 19.0 - epsilon);
+
+            physics.setFrameDuration(18.0 - 2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("rescheduled wall not early " + dimension + "D",
+                    physics.getTime(), 32.0 - epsilon);
+            assertClose("before rescheduled wall position " + dimension + "D",
+                    positionAxis(particle, dimension == 1 ? 0 : 1), 1.0 + epsilon);
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("rescheduled wall time " + dimension + "D",
+                    physics.getTime(), 32.0 + epsilon);
+            assertClose("rescheduled wall velocity " + dimension + "D",
+                    velocityAxis(particle, dimension == 1 ? 0 : 1), 1.0);
+            assertClose("rescheduled wall position " + dimension + "D",
+                    positionAxis(particle, dimension == 1 ? 0 : 1), 1.0 + epsilon);
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD exact piston/wall tie PASS: "
+                            + "tie=14 next wall=32 final normal velocity=1%n",
+                    dimension);
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopSimultaneousCornerWallCollisions() {
+        final double epsilon = 1.0e-8;
+        for (int dimension = 2; dimension <= 3; dimension++) {
+            final int currentDimension = dimension;
+            final ParticleType particleType = new ParticleType(
+                    1.0, 0.5, Color.RED, "corner-wall-loop");
+            final double[] position = {8.5, 8.5, 8.5};
+            final double[] velocity = {1.0, 1.0, 1.0};
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                        }
+                        if ("getDimension".equals(name)) return currentDimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 10.0;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return 1;
+                        if ("getParticlePosition".equals(name)) return position;
+                        if ("getParticleVelocity".equals(name)) return velocity;
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+            physics.advanceToNextFrame();
+            physics.setFrameDuration(1.0 - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle beforeCorner = physics.getParticles()[0];
+            assertClose("corner wall event not processed early " + dimension + "D",
+                    physics.getTime(), 1.0 - epsilon);
+            for (int axis = 0; axis < dimension; axis++) {
+                assertClose("corner pre-impact velocity " + dimension + "D axis " + axis,
+                        velocityAxis(beforeCorner, axis), 1.0);
+            }
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle afterCorner = physics.getParticles()[0];
+            for (int axis = 0; axis < dimension; axis++) {
+                assertClose("corner reflected velocity " + dimension + "D axis " + axis,
+                        velocityAxis(afterCorner, axis), -1.0);
+                assertClose("corner reflected position " + dimension + "D axis " + axis,
+                        positionAxis(afterCorner, axis), 9.5 - epsilon);
+            }
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD simultaneous corner-wall impacts PASS: "
+                            + "%d tied axes reflected and rescheduled%n",
+                    dimension, dimension);
+        }
+    }
+
     private static void testPhysicsAdvanceLoopForSimultaneousParticleCollisions() {
         for (int dimension : new int[]{2, 3}) {
             final ParticleType particleType = new ParticleType(
@@ -1179,6 +1444,161 @@ public final class ParticleMovementHarness {
                             + "predicted time=%.12f; both pairs processed%n",
                     dimension, collisionTime);
         }
+    }
+
+    private static void testPhysicsAdvanceLoopParticleCollisionTiedWithDivider() {
+        final double scale = 1.0e-9;
+        final double epsilon = 1.0e-8;
+        final double radius = 0.5 * scale;
+        final double dividerHalfWidth = scale;
+        final double leftContact = 10.0 * scale - dividerHalfWidth - radius;
+        final double startX = 7.5 * scale;
+        final double xSpeed = leftContact - startX;
+        final double initialGap = Math.nextDown(2.0 * scale);
+        final double approachSpeed = Math.nextDown(Math.nextDown(scale));
+
+        for (int dimension : new int[]{2, 3}) {
+            final int currentDimension = dimension;
+            final ParticleType particleType = new ParticleType(
+                    1.0, radius, Color.RED, "particle-divider-tie");
+            final double[][] positions = dimension == 2
+                    ? new double[][]{
+                        {startX, 4.0 * scale, 0.0},
+                        {startX, 4.0 * scale + initialGap, 0.0}}
+                    : new double[][]{
+                        {startX, 4.0 * scale, 10.0 * scale},
+                        {startX, 4.0 * scale + initialGap, 10.0 * scale}};
+            final double[][] velocities = dimension == 2
+                    ? new double[][]{
+                        {xSpeed, 0.0, 0.0}, {xSpeed, -approachSpeed, 0.0}}
+                    : new double[][]{
+                        {xSpeed, 0.0, 0.0}, {xSpeed, -approachSpeed, 0.0}};
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.DIVIDED_ARENA;
+                        }
+                        if ("getDimension".equals(name)) return currentDimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 20.0 * scale;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return positions.length;
+                        if ("getParticlePosition".equals(name)) {
+                            return positions[(Integer) args[1]];
+                        }
+                        if ("getParticleVelocity".equals(name)) {
+                            return velocities[(Integer) args[1]];
+                        }
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+            physics.advanceToNextFrame();
+            physics.setFrameDuration(1.0 - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] beforeTie = physics.getParticles();
+            for (int index = 0; index < beforeTie.length; index++) {
+                assertClose("particle/divider tie not early " + dimension + "D particle " + index,
+                        velocityAxis(beforeTie[index], 0) / scale,
+                        xSpeed / scale);
+            }
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] afterTie = physics.getParticles();
+            for (int index = 0; index < afterTie.length; index++) {
+                assertClose("particle/divider reflected vx " + dimension + "D particle " + index,
+                        velocityAxis(afterTie[index], 0) / scale,
+                        -xSpeed / scale);
+                assertClose("particle/divider reflected x " + dimension + "D particle " + index,
+                        positionAxis(afterTie[index], 0) / scale,
+                        leftContact / scale - (xSpeed / scale) * epsilon);
+            }
+            assertClose("particle/divider collision exchanged vy " + dimension + "D first",
+                    velocityAxis(afterTie[0], 1) / scale,
+                    -approachSpeed / scale);
+            assertClose("particle/divider collision exchanged vy " + dimension + "D second",
+                    velocityAxis(afterTie[1], 1) / scale, 0.0);
+            assertClose("particle/divider collision final y " + dimension + "D first",
+                    positionAxis(afterTie[0], 1) / scale,
+                    4.0 - (approachSpeed / scale) * epsilon);
+            assertClose("particle/divider collision final y " + dimension + "D second",
+                    positionAxis(afterTie[1], 1) / scale,
+                    (4.0 * scale + initialGap) / scale - approachSpeed / scale);
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD particle/divider exact tie PASS: "
+                            + "pair collision and both divider reflections processed%n",
+                    dimension);
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopThreeParticleSimultaneousCollision() {
+        final double epsilon = 1.0e-8;
+        final ParticleType particleType = new ParticleType(
+                1.0, 0.5, Color.RED, "three-particle-tie");
+        final double[][] positions = {
+            {2.0, 0.0, 0.0}, {4.0, 0.0, 0.0}, {6.0, 0.0, 0.0}};
+        final double[][] velocities = {
+            {1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}};
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                    }
+                    if ("getDimension".equals(name)) return 1;
+                    if ("getArenaXSize".equals(name)) return 20.0;
+                    if ("getNumberOfParticleTypes".equals(name)) return 1;
+                    if ("getParticleType".equals(name)) return particleType;
+                    if ("getNumberOfParticles".equals(name)) return positions.length;
+                    if ("getParticlePosition".equals(name)) {
+                        return positions[(Integer) args[1]];
+                    }
+                    if ("getParticleVelocity".equals(name)) {
+                        return velocities[(Integer) args[1]];
+                    }
+                    if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) return false;
+                    if (returnType == int.class) return 0;
+                    if (returnType == double.class) return 0.0;
+                    return null;
+                });
+        Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+        physics.advanceToNextFrame();
+        physics.setFrameDuration(1.0 - epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeCollision = physics.getParticles();
+        for (int index = 0; index < beforeCollision.length; index++) {
+            assertClose("three-particle event not early " + index,
+                    velocityAxis(beforeCollision[index], 0), velocities[index][0]);
+        }
+
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterCollision = physics.getParticles();
+        double[] expectedVelocities = {-1.0, 0.0, 1.0};
+        double[] expectedPositions = {3.0 - epsilon, 4.0, 5.0 + epsilon};
+        for (int index = 0; index < afterCollision.length; index++) {
+            assertClose("three-particle event velocity " + index,
+                    velocityAxis(afterCollision[index], 0), expectedVelocities[index]);
+            assertClose("three-particle event position " + index,
+                    positionAxis(afterCollision[index], 0), expectedPositions[index]);
+        }
+        System.out.println(
+                "Physics.advanceToTime 1D shared-particle simultaneous collision PASS: "
+                        + "three pair impacts resolved at t=1");
     }
 
     private static void testPhysicsAdvanceLoopForwardAndReverseReaction() {
@@ -1309,6 +1729,492 @@ public final class ParticleMovementHarness {
                 "Physics.advanceToTime forward/wall/reverse reaction PASS: "
                         + "events at 1.25, 5.799061947384, 7.789809822561, 11.234603532861; "
                         + "final red velocities=(-3, 1)");
+    }
+
+    private static void testPhysicsAdvanceLoopParticleWallExactTie() {
+        final ParticleType particleType = new ParticleType(1.0, 0.5, Color.RED, "wall-tie");
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                    }
+                    if ("getDimension".equals(name)) return 1;
+                    if ("getArenaXSize".equals(name)) return 20.0;
+                    if ("getNumberOfParticleTypes".equals(name)) return 1;
+                    if ("getParticleType".equals(name)) return particleType;
+                    if ("getNumberOfParticles".equals(name)) return 2;
+                    if ("getParticlePosition".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 17.5 : 14.5, 0.0, 0.0};
+                    }
+                    if ("getParticleVelocity".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 1.0 : 2.0, 0.0, 0.0};
+                    }
+                    if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) return false;
+                    if (returnType == int.class) return 0;
+                    if (returnType == double.class) return 0.0;
+                    return null;
+                });
+        Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+        final double epsilon = 1.0e-8;
+        physics.advanceToNextFrame();
+        physics.setFrameDuration(2.0 - epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeTie = physics.getParticles();
+        assertClose("particle/wall tie is not processed early", physics.getTime(), 2.0 - epsilon);
+        assertClose("particle/wall tie first velocity before event", beforeTie[0].getXVel(), 1.0);
+        assertClose("particle/wall tie second velocity before event", beforeTie[1].getXVel(), 2.0);
+
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterTie = physics.getParticles();
+        assertClose("particle/wall tie first final velocity", afterTie[0].getXVel(), -1.0);
+        assertClose("particle/wall tie second final velocity", afterTie[1].getXVel(), -2.0);
+        assertClose("particle/wall tie first final position", afterTie[0].getX(), 19.5 - epsilon);
+        assertClose("particle/wall tie second final position", afterTie[1].getX(), 18.5 - 2.0 * epsilon);
+        System.out.println(
+                "Physics.advanceToTime exact particle/wall tie PASS: "
+                        + "particle event first; final velocities=(-1, -2)");
+    }
+
+    private static void testPhysicsAdvanceLoopPeriodicWrapThenCollision() {
+        final ParticleType particleType = new ParticleType(1.0, 1.0, Color.RED, "periodic-loop");
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.PERIODIC_BOUNDARIES;
+                    }
+                    if ("getDimension".equals(name)) return 1;
+                    if ("getArenaXSize".equals(name)) return 20.0;
+                    if ("getNumberOfParticleTypes".equals(name)) return 1;
+                    if ("getParticleType".equals(name)) return particleType;
+                    if ("getNumberOfParticles".equals(name)) return 2;
+                    if ("getParticlePosition".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 18.0 : 5.0, 0.0, 0.0};
+                    }
+                    if ("getParticleVelocity".equals(name)) {
+                        return new double[]{((Integer) args[1]) == 0 ? 1.0 : -1.0, 0.0, 0.0};
+                    }
+                    if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) return false;
+                    if (returnType == int.class) return 0;
+                    if (returnType == double.class) return 0.0;
+                    return null;
+                });
+        Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+        final double epsilon = 1.0e-8;
+        physics.advanceToNextFrame();
+        physics.setFrameDuration(2.0 - epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeWrap = physics.getParticles();
+        assertClose("periodic wrap is not processed early", physics.getTime(), 2.0 - epsilon);
+        assertClose("periodic first velocity before wrap", beforeWrap[0].getXVel(), 1.0);
+
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterWrap = physics.getParticles();
+        assertClose("periodic first position just after wrap", afterWrap[0].getX(), epsilon);
+        assertClose("periodic first velocity after wrap", afterWrap[0].getXVel(), 1.0);
+
+        physics.setFrameDuration(0.5 - 2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] beforeCollision = physics.getParticles();
+        assertClose("periodic pair collision is not processed early", physics.getTime(), 2.5 - epsilon);
+        assertClose("periodic first velocity before collision", beforeCollision[0].getXVel(), 1.0);
+        assertClose("periodic second velocity before collision", beforeCollision[1].getXVel(), -1.0);
+
+        physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+        physics.advanceToNextFrame();
+        Particle[] afterCollision = physics.getParticles();
+        assertClose("periodic event-loop collision first velocity", afterCollision[0].getXVel(), -1.0);
+        assertClose("periodic event-loop collision second velocity", afterCollision[1].getXVel(), 1.0);
+        assertClose("periodic event-loop collision first position",
+                afterCollision[0].getX(), 0.5 - epsilon);
+        assertClose("periodic event-loop collision second position",
+                afterCollision[1].getX(), 2.5 + epsilon);
+        System.out.println(
+                "Physics.advanceToTime periodic wrap/reschedule/collision PASS: "
+                        + "wrap=2, collision=2.5, final velocities=(-1, 1)");
+    }
+
+    private static void testPhysicsAdvanceLoopPairWellEntryAndExit() {
+        for (int dimension : new int[]{2, 3}) {
+            final ParticleType particleType = new ParticleType(1.0, 0.75, Color.RED, "well-loop");
+            final double[][] positions = dimension == 2
+                    ? new double[][]{{10.0, 10.0, 0.0}, {20.0, 12.0, 0.0}}
+                    : new double[][]{{10.0, 10.0, 10.0}, {20.0, 12.0, 11.0}};
+            final double[][] velocities = {
+                {20.0, 0.0, 0.0}, {-20.0, 0.0, 0.0}};
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                        }
+                        if ("getDimension".equals(name)) return dimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 100.0;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return 2;
+                        if ("getParticlePosition".equals(name)) return positions[(Integer) args[1]];
+                        if ("getParticleVelocity".equals(name)) return velocities[(Integer) args[1]];
+                        if ("areAttractiveInteractionsAllowed".equals(name)) return true;
+                        if ("getRadiusOfInteractionMultiplier".equals(name)) return 2.0;
+                        if ("getEnergyWellDepth".equals(name)) return 0.0001;
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+            final double entryTime = dimension == 2
+                    ? (10.0 - Math.sqrt(5.0)) / 40.0 : 0.2;
+            final double exitTime = dimension == 2 ? 0.301801596701815 : 0.2999999999986;
+            final double epsilon = 1.0e-8;
+            double[][] entryPositions = dimension == 2
+                    ? new double[][]{{13.8819660112501, 10.0}, {16.1180339887499, 12.0}}
+                    : new double[][]{{14.0, 10.0, 10.0}, {16.0, 12.0, 11.0}};
+            double[][] entryVelocities = dimension == 2
+                    ? new double[][]{
+                        {22.2684384223341, 2.02895300604454},
+                        {-22.2684384223341, -2.02895300604454}}
+                    : new double[][]{
+                        {22.2222222236226, 2.22222222362264, 1.11111111181132},
+                        {-22.2222222236226, -2.22222222362264, -1.11111111181132}};
+            double[][] exitPositions = dimension == 2
+                    ? new double[][]{
+                        {16.2803502292107, 10.2185249264628},
+                        {13.7196497707893, 11.7814750735372}}
+                    : new double[][]{
+                        {16.2222222223311, 10.2222222223592, 10.1111111111796},
+                        {13.7777777776689, 11.7777777776408, 10.8888888888204}};
+            double[][] exitVelocities = dimension == 2
+                    ? new double[][]{
+                        {19.6706679759872, 3.61452920564680},
+                        {-19.6706679759872, -3.61452920564680}}
+                    : new double[][]{
+                        {19.5061728389529, 3.95061728613597, 1.97530864306798},
+                        {-19.5061728389529, -3.95061728613597, -1.97530864306798}};
+
+            physics.advanceToNextFrame();
+            physics.setFrameDuration(entryTime - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] beforeEntry = physics.getParticles();
+            assertClose("well entry not early " + dimension + "D", physics.getTime(), entryTime - epsilon);
+            assertClose("well first velocity before entry", beforeEntry[0].getXVel(), 20.0);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] afterEntry = physics.getParticles();
+            for (int particleIndex = 0; particleIndex < 2; particleIndex++) {
+                for (int axis = 0; axis < dimension; axis++) {
+                    assertClose("well entry position " + dimension + "D",
+                            positionAxis(afterEntry[particleIndex], axis),
+                            entryPositions[particleIndex][axis]
+                                    + entryVelocities[particleIndex][axis] * epsilon);
+                    assertClose("well entry velocity " + dimension + "D",
+                            velocityAxis(afterEntry[particleIndex], axis),
+                            entryVelocities[particleIndex][axis]);
+                }
+            }
+
+            physics.setFrameDuration(exitTime - entryTime - 2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] beforeExit = physics.getParticles();
+            assertClose("well exit not early " + dimension + "D", physics.getTime(), exitTime - epsilon);
+            for (int particleIndex = 0; particleIndex < 2; particleIndex++) {
+                assertClose("well remains entered before exit", beforeExit[particleIndex].getXVel(),
+                        entryVelocities[particleIndex][0]);
+            }
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle[] afterExit = physics.getParticles();
+            for (int particleIndex = 0; particleIndex < 2; particleIndex++) {
+                for (int axis = 0; axis < dimension; axis++) {
+                    assertClose("well exit position " + dimension + "D",
+                            positionAxis(afterExit[particleIndex], axis),
+                            exitPositions[particleIndex][axis]
+                                    + exitVelocities[particleIndex][axis] * epsilon);
+                    assertClose("well exit velocity " + dimension + "D",
+                            velocityAxis(afterExit[particleIndex], axis),
+                            exitVelocities[particleIndex][axis]);
+                }
+            }
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD pair-well entry/exit PASS: "
+                            + "entry=%.12f exit=%.12f%n",
+                    dimension, entryTime, exitTime);
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopWallWellAndReservoir() {
+        final double epsilon = 1.0e-8;
+        for (int dimension : new int[]{2, 3}) {
+            final ParticleType particleType = new ParticleType(
+                    2.0, 0.5, Color.RED, "wall-well-loop");
+            SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                    SimulationInfoSupplier.class.getClassLoader(),
+                    new Class<?>[]{SimulationInfoSupplier.class},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("getArenaType".equals(name)) {
+                            return SimulationInfo.ArenaType.REFLECTING_BOUNDARIES;
+                        }
+                        if ("getDimension".equals(name)) return dimension;
+                        if ("getArenaXSize".equals(name)
+                                || "getArenaYSize".equals(name)
+                                || "getArenaZSize".equals(name)) return 20.0;
+                        if ("getNumberOfParticleTypes".equals(name)) return 1;
+                        if ("getParticleType".equals(name)) return particleType;
+                        if ("getNumberOfParticles".equals(name)) return 1;
+                        if ("getParticlePosition".equals(name)) {
+                            return dimension == 2
+                                    ? new double[]{5.0, 8.0, 0.0}
+                                    : new double[]{5.0, 8.0, 10.0};
+                        }
+                        if ("getParticleVelocity".equals(name)) {
+                            return dimension == 2
+                                    ? new double[]{1.0, -2.0, 0.0}
+                                    : new double[]{1.0, -2.0, 0.25};
+                        }
+                        if ("includeAttractiveWall".equals(name)) return true;
+                        if ("getAttractiveWall".equals(name)) {
+                            return SimulationInfo.WallEnum.BOTTOM;
+                        }
+                        if ("getWallWellWidth".equals(name)) return 3.0;
+                        if ("getWallWellDepth".equals(name)) return 0.0001;
+                        if ("includeHeatReservoir".equals(name)) return true;
+                        if ("getInitialReservoirTemperature".equals(name)) return 315.0;
+                        if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == boolean.class) return false;
+                        if (returnType == int.class) return 0;
+                        if (returnType == double.class) return 0.0;
+                        return null;
+                    });
+            Physics physics = new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
+            physics.advanceToNextFrame();
+
+            final double entryTime = 2.5;
+            physics.setFrameDuration(entryTime - epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            Particle particle = physics.getParticles()[0];
+            assertClose("wall-well entry not early " + dimension + "D",
+                    physics.getTime(), entryTime - epsilon);
+            assertClose("wall-well before entry y", particle.getY(), 3.0 + 2.0 * epsilon);
+            assertClose("wall-well before entry vy", particle.getYVel(), -2.0);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            double wellVelocityChange = Math.sqrt(Units.convert(
+                    Units.Energy.KILOJOULE_PER_MOLE,
+                    Units.Energy.AMU_JOULE, 0.0001) * 2.0 / 2.0);
+            double entryVelocity = -2.0 - wellVelocityChange;
+            assertClose("wall-well entry vy " + dimension + "D",
+                    particle.getYVel(), entryVelocity);
+            assertClose("wall-well entry y " + dimension + "D",
+                    particle.getY(), 3.0 + entryVelocity * epsilon);
+
+            final double wallTime = entryTime + 2.5 / -entryVelocity;
+            physics.setFrameDuration(wallTime - entryTime - 2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("reservoir wall not early " + dimension + "D",
+                    physics.getTime(), wallTime - epsilon);
+            assertClose("reservoir before wall y", particle.getY(),
+                    0.5 - entryVelocity * epsilon);
+            assertClose("reservoir before wall vy", particle.getYVel(), entryVelocity);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            final double reservoirVelocity = particle.getYVel();
+            assertClose("reservoir wall y " + dimension + "D",
+                    particle.getY(), 0.5 + reservoirVelocity * epsilon);
+            assertClose("reservoir preserves x velocity", particle.getXVel(), 1.0);
+            if (dimension == 3) {
+                assertClose("reservoir preserves z velocity", particle.getZVel(), 0.25);
+            }
+
+            final double exitTime = wallTime + 2.5 / reservoirVelocity;
+            physics.setFrameDuration(exitTime - wallTime - 2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            assertClose("wall-well exit not early " + dimension + "D",
+                    physics.getTime(), exitTime - epsilon);
+            assertClose("wall-well before exit y", particle.getY(),
+                    3.0 - reservoirVelocity * epsilon);
+            assertClose("wall-well before exit vy", particle.getYVel(), reservoirVelocity);
+
+            physics.setFrameDuration(2.0 * epsilon, Time.SECOND);
+            physics.advanceToNextFrame();
+            double exitVelocity = reservoirVelocity - wellVelocityChange;
+            assertClose("wall-well exit vy " + dimension + "D",
+                    particle.getYVel(), exitVelocity);
+            assertClose("wall-well exit y " + dimension + "D",
+                    particle.getY(), 3.0 + exitVelocity * epsilon);
+            assertClose("wall-well event loop final time " + dimension + "D",
+                    physics.getTime(), exitTime + epsilon);
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD wall-well/reservoir PASS: "
+                            + "entry=%.12f wall=%.12f exit=%.12f "
+                            + "vEntry=%.12f vWall=%.12f vExit=%.12f%n",
+                    dimension, entryTime, wallTime, exitTime,
+                    entryVelocity, reservoirVelocity, exitVelocity);
+        }
+    }
+
+    private static void testPhysicsAdvanceLoopDividerHoleModes() {
+        final double scale = 1.0e-9;
+        final double epsilon = 1.0e-8;
+        for (int dimension : new int[]{2, 3}) {
+            double[] centeredPosition = dimension == 2
+                    ? new double[]{2.0 * scale, 5.0 * scale, 0.0}
+                    : new double[]{2.0 * scale, 5.0 * scale, 5.0 * scale};
+            double[] straightVelocity = new double[]{scale, 0.0, 0.0};
+
+            Physics passagePhysics = createDividerHoleLoopPhysics(
+                    dimension, centeredPosition, straightVelocity);
+            passagePhysics.advanceToNextFrame();
+            passagePhysics.setArenaHoleOpen(true);
+            passagePhysics.setFrameDuration(4.0, Time.SECOND);
+            passagePhysics.advanceToNextFrame();
+            Particle passage = passagePhysics.getParticles()[0];
+            assertCloseRelative("open-hole passage x " + dimension + "D",
+                    passage.getX(), 6.0 * scale);
+            assertCloseRelative("open-hole passage y " + dimension + "D",
+                    passage.getY(), 5.0 * scale);
+            assertCloseRelative("open-hole passage vx " + dimension + "D",
+                    passage.getXVel(), scale);
+
+            Physics closedPhysics = createDividerHoleLoopPhysics(
+                    dimension, centeredPosition, straightVelocity);
+            closedPhysics.advanceToNextFrame();
+            closedPhysics.setFrameDuration(1.5 + epsilon, Time.SECOND);
+            closedPhysics.advanceToNextFrame();
+            Particle closed = closedPhysics.getParticles()[0];
+            assertClose("closed-hole divider event time " + dimension + "D",
+                    closedPhysics.getTime(), 1.5 + epsilon);
+            assertCloseRelative("closed-hole reflection x " + dimension + "D",
+                    closed.getX(), 3.5 * scale - scale * epsilon);
+            assertCloseRelative("closed-hole reflection vx " + dimension + "D",
+                    closed.getXVel(), -scale);
+
+            double edgeY = dimension == 2 ? 6.6 : 7.9;
+            double edgeTime = dimension == 2
+                    ? 2.461483519286548 : 1.5033370452904227;
+            double edgeVx = dimension == 2
+                    ? 0.7422222222222207 : -0.9911111111111115;
+            double edgeVy = dimension == 2
+                    ? -0.6701538426656289 : -0.13303670708529466;
+            double edgeX = dimension == 2
+                    ? 4.461483519286548 : 3.503337045290423;
+            double[] edgePosition = dimension == 2
+                    ? new double[]{2.0 * scale, edgeY * scale, 0.0}
+                    : new double[]{2.0 * scale, edgeY * scale, 5.0 * scale};
+            Physics edgePhysics = createDividerHoleLoopPhysics(
+                    dimension, edgePosition, straightVelocity);
+            edgePhysics.advanceToNextFrame();
+            edgePhysics.setArenaHoleOpen(true);
+            edgePhysics.setFrameDuration(edgeTime + epsilon, Time.SECOND);
+            edgePhysics.advanceToNextFrame();
+            Particle edge = edgePhysics.getParticles()[0];
+            assertClose("hole-edge event time " + dimension + "D",
+                    edgePhysics.getTime(), edgeTime + epsilon);
+            assertCloseRelative("hole-edge vx " + dimension + "D",
+                    edge.getXVel(), edgeVx * scale);
+            assertCloseRelative("hole-edge vy " + dimension + "D",
+                    edge.getYVel(), edgeVy * scale);
+            assertCloseRelative("hole-edge x " + dimension + "D",
+                    edge.getX(), (edgeX + edgeVx * epsilon) * scale);
+            assertCloseRelative("hole-edge y " + dimension + "D",
+                    edge.getY(), (edgeY + edgeVy * epsilon) * scale);
+            if (dimension == 3) {
+                assertCloseRelative("hole-edge z " + dimension + "D",
+                        edge.getZ(), 5.0 * scale);
+            }
+
+            Physics togglePhysics = createDividerHoleLoopPhysics(
+                    dimension, centeredPosition, straightVelocity);
+            togglePhysics.advanceToNextFrame();
+            togglePhysics.setArenaHoleOpen(true);
+            togglePhysics.setFrameDuration(0.25, Time.SECOND);
+            togglePhysics.advanceToNextFrame();
+            togglePhysics.setArenaHoleOpen(false);
+            togglePhysics.setFrameDuration(1.25 + epsilon, Time.SECOND);
+            togglePhysics.advanceToNextFrame();
+            Particle toggledClosed = togglePhysics.getParticles()[0];
+            assertCloseRelative("toggled-closed reflection x " + dimension + "D",
+                    toggledClosed.getX(), 3.5 * scale - scale * epsilon);
+            assertCloseRelative("toggled-closed reflection vx " + dimension + "D",
+                    toggledClosed.getXVel(), -scale);
+
+            Physics reopenedPhysics = createDividerHoleLoopPhysics(
+                    dimension, centeredPosition, straightVelocity);
+            reopenedPhysics.advanceToNextFrame();
+            reopenedPhysics.setFrameDuration(0.25, Time.SECOND);
+            reopenedPhysics.advanceToNextFrame();
+            reopenedPhysics.setArenaHoleOpen(true);
+            reopenedPhysics.setFrameDuration(3.75, Time.SECOND);
+            reopenedPhysics.advanceToNextFrame();
+            Particle reopened = reopenedPhysics.getParticles()[0];
+            assertCloseRelative("reopened-hole passage x " + dimension + "D",
+                    reopened.getX(), 6.0 * scale);
+            assertCloseRelative("reopened-hole passage vx " + dimension + "D",
+                    reopened.getXVel(), scale);
+
+            System.out.printf(Locale.ROOT,
+                    "Physics.advanceToTime %dD divider-hole modes PASS: "
+                            + "open passage=6.0 nm, closed reflection=1.5, "
+                            + "edge=%.12f, close/reopen rescheduled%n",
+                    dimension, edgeTime);
+        }
+    }
+
+    private static Physics createDividerHoleLoopPhysics(
+            final int dimension, final double[] position, final double[] velocity) {
+        final double scale = 1.0e-9;
+        final ParticleType particleType = new ParticleType(
+                1.0, 0.5 * scale, Color.RED, "divider-hole-loop");
+        SimulationInfoSupplier supplier = (SimulationInfoSupplier) Proxy.newProxyInstance(
+                SimulationInfoSupplier.class.getClassLoader(),
+                new Class<?>[]{SimulationInfoSupplier.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getArenaType".equals(name)) {
+                        return SimulationInfo.ArenaType.DIVIDED_ARENA_WITH_HOLE;
+                    }
+                    if ("getDimension".equals(name)) return dimension;
+                    if ("getArenaXSize".equals(name)
+                            || "getArenaYSize".equals(name)
+                            || "getArenaZSize".equals(name)) return 10.0 * scale;
+                    if ("getHoleDiameter".equals(name)) return 4.0 * scale;
+                    if ("isMaxwellDemonModeSelected".equals(name)) return true;
+                    if ("getNumberOfParticleTypes".equals(name)) return 1;
+                    if ("getParticleType".equals(name)) return particleType;
+                    if ("getNumberOfParticles".equals(name)) return 1;
+                    if ("getParticlePosition".equals(name)) return position;
+                    if ("getParticleVelocity".equals(name)) return velocity;
+                    if ("getRecordedStatistics".equals(name)) return new StatisticID[0];
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == boolean.class) return false;
+                    if (returnType == int.class) return 0;
+                    if (returnType == double.class) return 0.0;
+                    return null;
+                });
+        return new Physics(new SimulationInfo(supplier), new StatSettingsInfo());
     }
 
     private static void testFiniteSystemKineticEnergyCorrection() {
@@ -1997,6 +2903,18 @@ public final class ParticleMovementHarness {
             throw new AssertionError(
                     label + " expected " + expected + " but got " + actual);
         }
+    }
+
+    private static double positionAxis(Particle particle, int axis) {
+        if (axis == 0) return particle.getX();
+        if (axis == 1) return particle.getY();
+        return particle.getZ();
+    }
+
+    private static double velocityAxis(Particle particle, int axis) {
+        if (axis == 0) return particle.getXVel();
+        if (axis == 1) return particle.getYVel();
+        return particle.getZVel();
     }
 
     private static void assertCloseRelative(
