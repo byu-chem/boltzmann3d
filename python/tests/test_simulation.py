@@ -57,6 +57,71 @@ class SimulationEventLoopTests(unittest.TestCase):
         self.assertEqual([(event.kind, event.time) for event in events], [("particle", 1.25)])
         self.assertEqual((first.species, second.species), ("blue", "blue"))
 
+    def test_simulation_collides_particles_with_different_physical_types(self) -> None:
+        heavy = Particle(
+            position=(2.0,), velocity=(3.0,), mass=2.0, radius=0.5, species="heavy"
+        )
+        large = Particle(
+            position=(8.0,), velocity=(-1.0,), mass=1.0, radius=1.5, species="large"
+        )
+        simulation = Simulation([heavy, large], (20.0,))
+
+        events = simulation.advance_to(1.0)
+
+        self.assertEqual([(event.kind, event.time) for event in events], [("particle", 1.0)])
+        self.assertAlmostEqual(heavy.velocity[0], 1.0 / 3.0)
+        self.assertAlmostEqual(large.velocity[0], 13.0 / 3.0)
+        self.assertAlmostEqual(
+            heavy.mass * heavy.velocity[0] + large.mass * large.velocity[0], 5.0
+        )
+
+    def test_simulation_selects_reaction_relationship_by_particle_species(self) -> None:
+        rules = (
+            ReactionRule(1.1e-5, 2.0e-6, "A", "B"),
+            ReactionRule(8.0e-6, 2.0e-6, "C", "D"),
+        )
+        c_first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5, species="C")
+        c_second = Particle(position=(8.0,), velocity=(-3.0,), radius=0.5, species="C")
+        c_simulation = Simulation([c_first, c_second], (20.0,), reaction_rules=rules)
+
+        c_events = c_simulation.advance_to(1.0)
+
+        self.assertEqual([event.kind for event in c_events], ["particle"])
+        self.assertEqual((c_first.species, c_second.species), ("D", "D"))
+        self.assertAlmostEqual(
+            0.5 * c_first.mass * c_first.velocity[0] ** 2
+            + 0.5 * c_second.mass * c_second.velocity[0] ** 2,
+            3.0e-6
+            * 1_000.0 / 6.02214179e23 / 1.660538782e-27,
+        )
+
+        a_first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5, species="A")
+        a_second = Particle(position=(8.0,), velocity=(-3.0,), radius=0.5, species="A")
+        a_simulation = Simulation([a_first, a_second], (20.0,), reaction_rules=rules)
+
+        a_simulation.advance_to(1.0)
+
+        self.assertEqual((a_first.species, a_second.species), ("A", "A"))
+
+        d_first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5, species="D")
+        d_second = Particle(position=(8.0,), velocity=(-3.0,), radius=0.5, species="D")
+        d_simulation = Simulation([d_first, d_second], (20.0,), reaction_rules=rules)
+
+        d_simulation.advance_to(1.0)
+
+        self.assertEqual((d_first.species, d_second.species), ("C", "C"))
+
+    def test_simulation_rejects_ambiguous_reaction_relationships(self) -> None:
+        with self.assertRaisesRegex(ValueError, "only one reaction relationship"):
+            Simulation(
+                [],
+                (20.0,),
+                reaction_rules=(
+                    ReactionRule(1.0e-6, 1.0e-6, "A", "B"),
+                    ReactionRule(1.0e-6, 1.0e-6, "B", "C"),
+                ),
+            )
+
     def test_simulation_applies_reverse_reaction_at_particle_collision(self) -> None:
         first = Particle(position=(2.0,), velocity=(3.0,), radius=0.5, species="blue")
         second = Particle(position=(8.0,), velocity=(-1.0,), radius=0.5, species="blue")

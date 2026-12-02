@@ -1,5 +1,6 @@
 """Small event-driven simulation for particle and arena-boundary physics."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import product
 import math
@@ -40,6 +41,11 @@ class Simulation:
     Divider dimensions use the same units as particle coordinates and radii.
     In 1D, 2D, and 3D, ``interaction_radius_multiplier`` enables pairwise square
     wells; each pair's well radius is this multiplier times the sum of its radii.
+    Particle instances may have different species, masses, radii, and well
+    depths. ``reaction_rule`` configures one A+A <-> B+B relationship, while
+    ``reaction_rules`` configures multiple relationships over disjoint species.
+    Reactions change the species label; each particle retains its physical
+    properties, matching Java's color change during reaction handling.
 
     It recomputes all candidate events after each collision, which is simple
     and suitable for validating the physics before replacing it with an
@@ -61,11 +67,37 @@ class Simulation:
         reaction_rule: ReactionRule | None = None,
         thermostat: WallThermostat | None = None,
         piston: Piston | None = None,
+        reaction_rules: Iterable[ReactionRule] | None = None,
     ):
         self.particles = list(particles)
-        if reaction_rule is not None and not isinstance(reaction_rule, ReactionRule):
-            raise ValueError("reaction_rule must be a ReactionRule")
-        self.reaction_rule = reaction_rule
+        if reaction_rule is not None and reaction_rules is not None:
+            raise ValueError("Supply reaction_rule or reaction_rules, not both")
+        if reaction_rule is not None:
+            if not isinstance(reaction_rule, ReactionRule):
+                raise ValueError("reaction_rule must be a ReactionRule")
+            configured_reaction_rules = (reaction_rule,)
+        elif reaction_rules is None:
+            configured_reaction_rules = ()
+        else:
+            configured_reaction_rules = tuple(reaction_rules)
+        if any(not isinstance(rule, ReactionRule) for rule in configured_reaction_rules):
+            raise ValueError("reaction_rules must contain only ReactionRule values")
+
+        self.reaction_rules = configured_reaction_rules
+        # Keep the original attribute useful for callers that configured one rule.
+        self.reaction_rule = (
+            configured_reaction_rules[0]
+            if len(configured_reaction_rules) == 1
+            else None
+        )
+        self._reaction_rules_by_species: dict[str, ReactionRule] = {}
+        for rule in configured_reaction_rules:
+            for species in (rule.reactant_species, rule.product_species):
+                if species in self._reaction_rules_by_species:
+                    raise ValueError(
+                        "Each species can appear in only one reaction relationship"
+                    )
+                self._reaction_rules_by_species[species] = rule
         if thermostat is not None and not isinstance(thermostat, WallThermostat):
             raise ValueError("thermostat must be a WallThermostat")
         self.thermostat = thermostat
@@ -761,11 +793,14 @@ class Simulation:
     def _process_event(self, event: SimulationEvent) -> None:
         if event.kind == "particle":
             first_index, second_index = event.particle_indices
-            self.particles[first_index].collide(
-                self.particles[second_index],
+            first = self.particles[first_index]
+            second = self.particles[second_index]
+            reaction_rule = self._reaction_rule_for_pair(first.species, second.species)
+            first.collide(
+                second,
                 event.time,
                 event.image_offset,
-                reaction_rule=self.reaction_rule,
+                reaction_rule=reaction_rule,
             )
         elif event.kind in ("well_entry", "well_exit"):
             first_index, second_index = event.particle_indices
@@ -842,6 +877,19 @@ class Simulation:
         else:
             raise ValueError(f"Unknown simulation event kind: {event.kind}")
         self.current_time = event.time
+
+    def _reaction_rule_for_pair(
+        self, first_species: str, second_species: str
+    ) -> ReactionRule | None:
+        """Return the configured homonuclear reaction relationship for a pair."""
+        if first_species != second_species:
+            return None
+        rule = self._reaction_rules_by_species.get(first_species)
+        if rule is None:
+            return None
+        if first_species not in (rule.reactant_species, rule.product_species):
+            return None
+        return rule
 
     def advance_to(self, target_time: float) -> tuple[SimulationEvent, ...]:
         """Process every event up to ``target_time``, then advance all particles.

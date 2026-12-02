@@ -33,7 +33,7 @@ This checklist tracks feature parity between the Java application and the Python
   - [x] Port and compare `realGasX` for two particle types across reflecting, periodic, and divided arenas.
   - [x] Apply `realGasX`/`realGasQx` to per-type and particle-count-weighted collision-rate predictions, with Java comparisons.
   - [x] Apply Java's `1 + x * Q(x)` pressure correction in 2D/3D and excluded-length pressure correction in 1D.
-- [ ] Add support for multiple particle types and reaction relationships throughout the simulation model.
+- [x] Support multiple particle types and reaction relationships in the simulation model. Particles retain independent species, mass, radius, and well-depth values; simulations can configure multiple disjoint `A + A <-> B + B` rules and select them from each colliding pair's species. Covered by heterogeneous-collision and multi-rule forward/reverse tests.
 - [ ] Replace or benchmark Python's all-pairs event search if it is too slow at the particle counts the application needs. Python currently recomputes candidate events instead of using Java's event calendar.
 
 ## Comparison and correctness
