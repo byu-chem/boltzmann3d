@@ -15,7 +15,12 @@ from panda3d.core import (
     WindowProperties,
 )
 
-from ..physics import Particle, Piston, PistonMode, Simulation
+from ..physics import (
+    ParticleTypeSettings,
+    PistonMode,
+    PistonSettings,
+    SimulationSettings,
+)
 
 
 class EnergyWellScene:
@@ -145,27 +150,26 @@ class EnergyWellScene:
             self.last_event = "Pair starts inside the well with too little escape energy"
             mode_label = "TRAPPED PAIR"
 
-        particles = [
-            Particle(
-                position=(position,),
-                velocity=(velocity,),
-                mass=1.0,
-                radius=self.PARTICLE_RADIUS,
-                energy_well_depth=well_depth,
-            )
-            for position, velocity in zip(positions, velocities)
-        ]
-        self.simulation = Simulation(
-            particles,
-            (self.ARENA_WIDTH,),
+        settings = SimulationSettings(
+            arena_sizes=(self.ARENA_WIDTH,),
+            particle_types=(
+                ParticleTypeSettings(
+                    species="well-demo",
+                    count=2,
+                    mass=1.0,
+                    radius=self.PARTICLE_RADIUS,
+                    energy_well_depth=well_depth,
+                ),
+            ),
+            initial_positions=tuple((position,) for position in positions),
+            initial_velocities=tuple((velocity,) for velocity in velocities),
             interaction_radius_multiplier=self.INTERACTION_RADIUS_MULTIPLIER,
-            piston=Piston(
-                self.ARENA_WIDTH,
+            piston=PistonSettings(
                 speed=self.PISTON_SPEED,
+                mode=self.piston_mode,
             ),
         )
-        if self.piston_mode is PistonMode.ISOTHERMAL:
-            self.simulation.set_piston_mode(self.piston_mode)
+        self.simulation = settings.build_simulation()
         self.mode_label = mode_label
         self._sync_particle_nodes()
         self.app.taskMgr.add(self._update, "energy-well-demo-update")

@@ -11,7 +11,13 @@ from direct.showbase.ShowBaseGlobal import globalClock
 from direct.task import Task
 from panda3d.core import AmbientLight, DirectionalLight, LineSegs, TextNode, WindowProperties
 
-from ..physics import Particle, Piston, PistonMode, ReactionRule, Simulation
+from ..physics import (
+    ParticleTypeSettings,
+    PistonMode,
+    PistonSettings,
+    ReactionRule,
+    SimulationSettings,
+)
 
 
 class EnergyWell2DScene:
@@ -161,38 +167,38 @@ class EnergyWell2DScene:
                 self.last_event = "Blue products approach: a collision can make red reactants"
                 self.mode_label = "REVERSE REACTION"
 
-        particles = [
-            Particle(
-                position=position,
-                velocity=velocity,
-                mass=1.0,
-                radius=self.PARTICLE_RADIUS,
-                energy_well_depth=(
-                    self.WELL_DEPTH if mode in ("pass", "trap") else 0.0
+        settings = SimulationSettings(
+            arena_sizes=(self.ARENA_WIDTH, self.ARENA_HEIGHT),
+            particle_types=(
+                ParticleTypeSettings(
+                    species=species[0],
+                    count=2,
+                    mass=1.0,
+                    radius=self.PARTICLE_RADIUS,
+                    energy_well_depth=(
+                        self.WELL_DEPTH if mode in ("pass", "trap") else 0.0
+                    ),
                 ),
-                species=particle_species,
-            )
-            for position, velocity, particle_species in zip(positions, velocities, species)
-        ]
-        self.simulation = Simulation(
-            particles,
-            (self.ARENA_WIDTH, self.ARENA_HEIGHT),
+            ),
+            initial_positions=positions,
+            initial_velocities=velocities,
             interaction_radius_multiplier=self.INTERACTION_RADIUS_MULTIPLIER,
             wall_well_width=(self.WALL_WELL_WIDTH if self.wall_well_enabled else None),
             wall_well_depth=(self.WELL_DEPTH if self.wall_well_enabled else None),
             heat_reservoir_temperature=(
                 self.RESERVOIR_TEMPERATURE if self.heat_reservoir_enabled else None
             ),
-            reaction_rule=(
-                self.REACTION_RULE if mode in ("forward_reaction", "reverse_reaction") else None
+            reaction_rules=(
+                (self.REACTION_RULE,)
+                if mode in ("forward_reaction", "reverse_reaction")
+                else ()
             ),
-            piston=Piston(
-                self.ARENA_HEIGHT,
+            piston=PistonSettings(
                 speed=self.PISTON_SPEED,
+                mode=self.piston_mode,
             ),
         )
-        if self.piston_mode is PistonMode.ISOTHERMAL:
-            self.simulation.set_piston_mode(self.piston_mode)
+        self.simulation = settings.build_simulation()
         if self.wall_well_enabled:
             self.wall_well_marker.show()
         else:
