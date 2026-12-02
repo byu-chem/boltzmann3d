@@ -35,12 +35,16 @@ This checklist tracks feature parity between the Java application and the Python
   - [x] Apply Java's `1 + x * Q(x)` pressure correction in 2D/3D and excluded-length pressure correction in 1D.
 - [x] Support multiple particle types and reaction relationships in the simulation model. Particles retain independent species, mass, radius, and well-depth values; simulations can configure multiple disjoint `A + A <-> B + B` rules and select them from each colliding pair's species. Covered by heterogeneous-collision and multi-rule forward/reverse tests.
 - [x] Replace repeated all-pairs event searches with an incremental event calendar. The initial calendar build remains O(N²), while each processed event reschedules only events involving changed particles; `next_event_bruteforce()` remains as a correctness oracle. In this environment, the 3D reflecting benchmark measured a 448 ms cold build and 2.3 ms per event step at 512 particles, versus 411 ms for one all-pairs search.
+- [x] Compare calendar predictions against the brute-force oracle before and after periodic wraps/image collisions, pair and wall well transitions, divider-hole toggles, piston target changes, and an exact piston/wall tie. The Python event comparison uses a 1e-12 time tolerance; the Java `ParticleMovementHarness` reference cases pass.
 
 ## Comparison and correctness
 
 - [x] Java comparison harness exists in `java-tests/ParticleMovementHarness.java`.
 - [x] Python unit tests exist in `python/tests/`.
 - [ ] Keep matching Java and Python input cases for movement, collisions, boundaries, wells, reactions, and supported arena modes.
+- [x] Match Java's 2D/3D attractive pair-well entry, exit, and insufficient-energy reflection cases, including event times and both particles' positions and velocities; expected values are recorded in `test_energy_well_entry_and_exit_match_java_in_2d_and_3d` with 1e-11 component and 1e-12 time tolerances.
+- [x] Match Java's 2D attractive wall-well exit case, including event time, final position, and velocity change; expected values are recorded in `test_attractive_wall_well_exit_matches_java_velocity_change`.
+- [x] Match Java's 2D/3D divider impact times, positions, and tangent velocities with the Java divider half-width; expected values are recorded in `test_divider_impacts_match_java_in_2d_and_3d`.
 - [ ] Record expected outputs and comparison tolerances. Floating-point results can differ by tiny rounding amounts even when both implementations use the same equations.
 - [ ] Run the full Java and Python comparison suite after each physics feature is ported.
 
