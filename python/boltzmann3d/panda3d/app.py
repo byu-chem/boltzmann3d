@@ -4,6 +4,7 @@ from direct.showbase.ShowBase import ShowBase
 from direct.gui.OnscreenText import OnscreenText
 from panda3d.core import NativeWindowHandle, TextNode, WindowProperties, loadPrcFileData
 
+from ..physics import SimulationSettings
 from .well_demo import EnergyWellScene
 from .well_demo_2d import EnergyWell2DScene
 from .well_demo_3d import EnergyWell3DScene
@@ -46,28 +47,58 @@ class BoltzmannApp(ShowBase):
         )
         self.active_dimension = None
         self.scene = None
+        self.simulation_settings: SimulationSettings | None = None
         self.accept("f1", self.switch_dimension, [1])
         self.accept("f2", self.switch_dimension, [2])
         self.accept("f3", self.switch_dimension, [3])
         self.switch_dimension(2 if parent_window is not None else 3)
 
-    def switch_dimension(self, dimension: int) -> None:
+    def switch_dimension(self, dimension: int, force: bool = False) -> None:
         """Replace the active particle scene with its requested dimension."""
         scenes = {
-            1: (EnergyWellScene, (32.0, -78.0, 18.0), (32.0, 0.0, 10.0)),
-            2: (EnergyWell2DScene, (32.0, -72.0, 20.0), (32.0, 0.0, 20.0)),
-            3: (EnergyWell3DScene, (32.0, -92.0, 56.0), (32.0, 20.0, 20.0)),
+            1: EnergyWellScene,
+            2: EnergyWell2DScene,
+            3: EnergyWell3DScene,
         }
-        if dimension not in scenes or dimension == self.active_dimension:
+        if dimension not in scenes or (dimension == self.active_dimension and not force):
             return
+        self.simulation_settings = None
+        self._replace_scene(dimension, None)
 
+    def apply_simulation_settings(self, settings: SimulationSettings) -> None:
+        """Rebuild the active scene from user-selected simulation settings."""
+        settings.build_simulation()
+        self.simulation_settings = settings
+        self._replace_scene(settings.dimension, settings)
+
+    def _replace_scene(
+        self, dimension: int, settings: SimulationSettings | None
+    ) -> None:
+        scenes = {1: EnergyWellScene, 2: EnergyWell2DScene, 3: EnergyWell3DScene}
         if self.scene is not None:
             self.scene.destroy()
 
-        scene_type, camera_position, camera_target = scenes[dimension]
+        scene_type = scenes[dimension]
+        arena_sizes = (
+            settings.arena_sizes
+            if settings is not None
+            else {1: (64.0,), 2: (64.0, 40.0), 3: (64.0, 40.0, 40.0)}[dimension]
+        )
+        maximum_size = max(arena_sizes)
+        minimum_view_size = 20.0 if dimension == 1 else 9.6
+        scale = max(maximum_size, minimum_view_size) / 64.0
+        if dimension == 1:
+            center = (arena_sizes[0] / 2.0, 0.0, 10.0)
+            camera_position = (center[0], -78.0 * scale, 18.0)
+        elif dimension == 2:
+            center = (arena_sizes[0] / 2.0, 0.0, arena_sizes[1] / 2.0)
+            camera_position = (center[0], -72.0 * scale, center[2])
+        else:
+            center = tuple(size / 2.0 for size in arena_sizes)
+            camera_position = (center[0], center[1] - 92.0 * scale, center[2] + 36.0 * scale)
         self.camera.setPos(*camera_position)
-        self.camera.lookAt(*camera_target)
-        self.scene = scene_type(self)
+        self.camera.lookAt(*center)
+        self.scene = scene_type(self, settings=settings)
         self.active_dimension = dimension
 
 

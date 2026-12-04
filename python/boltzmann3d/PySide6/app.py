@@ -26,12 +26,17 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from ..panda3d.app import BoltzmannApp
+from ..physics import ParticleTypeSettings, PistonSettings, SimulationSettings
 
 
 _DIMENSIONS = {"1D": 1, "2D": 2, "3D": 3}
@@ -40,6 +45,7 @@ _SCENARIOS = {
     "Trapped in well": "trap",
     "Forward reaction": "forward_reaction",
     "Reverse reaction": "reverse_reaction",
+    "Custom settings": "custom",
 }
 
 
@@ -150,9 +156,12 @@ class SpeedPlot(FigureCanvasQTAgg):
 class ArenaRuler(QWidget):
     """White nanometer scale beside the arena, like the Java view."""
 
-    def __init__(self, axis: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, axis: str, maximum: float, parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self.axis = axis
+        self.maximum = maximum
         if axis == "x":
             self.setFixedHeight(28)
         else:
@@ -166,18 +175,30 @@ class ArenaRuler(QWidget):
         if self.axis == "x":
             width = self.width()
             painter.drawLine(0, 1, width, 1)
-            for value in range(0, 71, 10):
-                x = round((value / 70) * max(1, width - 1))
+            for value in self._tick_values():
+                x = round((value / self.maximum) * max(1, width - 1))
                 painter.drawLine(x, 1, x, 9)
                 painter.drawText(x + 2, 23, f"{value} nm")
         else:
             height = self.height()
             painter.drawLine(1, 0, 1, height)
-            for value in range(0, 51, 10):
-                y = round(height - (value / 50) * max(1, height - 1))
+            for value in self._tick_values():
+                y = round(height - (value / self.maximum) * max(1, height - 1))
                 painter.drawLine(1, y, 8, y)
                 painter.drawText(11, y + 4, f"{value} nm")
         painter.end()
+
+    def set_maximum(self, maximum: float) -> None:
+        self.maximum = maximum
+        self.update()
+
+    def _tick_values(self) -> tuple[int, ...]:
+        step = max(1, round(self.maximum / 7 / 10) * 10)
+        values = list(range(0, int(self.maximum) + 1, step))
+        endpoint = round(self.maximum)
+        if endpoint not in values:
+            values.append(endpoint)
+        return tuple(values)
 
 
 class BoltzmannMainWindow(QMainWindow):
@@ -200,6 +221,17 @@ class BoltzmannMainWindow(QMainWindow):
         self.scenario_combo = QComboBox()
         self.pause_button = QPushButton("Pause")
         self.reset_button = QPushButton("Reset")
+        self.apply_settings_button = QPushButton("Apply settings")
+        self.arena_spins = tuple(self._make_arena_spin(value) for value in (64, 40, 40))
+        self.particle_count_spin = QSpinBox()
+        self.particle_count_spin.setRange(2, 500)
+        self.particle_count_spin.setValue(20)
+        self.initial_speed_spin = QDoubleSpinBox()
+        self.initial_speed_spin.setRange(0.0, 1000.0)
+        self.initial_speed_spin.setDecimals(2)
+        self.initial_speed_spin.setSingleStep(1.0)
+        self.initial_speed_spin.setValue(8.0)
+        self.settings_group = self._build_settings_group()
         self.particle_count_label = QLabel("Particles: 0")
         self.time_label = QLabel("t = 0.000")
 
@@ -211,8 +243,13 @@ class BoltzmannMainWindow(QMainWindow):
         self.plot_combo.currentTextChanged.connect(self._refresh_readouts)
         self.pause_button.clicked.connect(self._toggle_pause)
         self.reset_button.clicked.connect(self._reset_scene)
+        self.apply_settings_button.clicked.connect(self._apply_custom_settings)
+        self.dimension_combo.currentTextChanged.connect(self._update_settings_fields)
+        self.arena_spins[0].valueChanged.connect(self._update_settings_fields)
 
         self._refresh_scenarios()
+        self._update_settings_fields()
+        self._update_rulers()
         self._ui_timer = QTimer(self)
         self._ui_timer.setInterval(300)
         self._ui_timer.timeout.connect(self._refresh_readouts)
@@ -268,6 +305,8 @@ class BoltzmannMainWindow(QMainWindow):
         graph_layout.addWidget(self.plot_combo)
         graph_layout.addWidget(self.speed_plot)
         graph_layout.addWidget(self.particle_count_label)
+        graph_layout.addWidget(self.settings_group)
+        graph_layout.addWidget(self.apply_settings_button)
         graph_layout.addStretch(1)
         splitter.addWidget(sidebar)
         arena_panel = QWidget()
@@ -278,12 +317,14 @@ class BoltzmannMainWindow(QMainWindow):
         arena_row.setContentsMargins(0, 0, 0, 0)
         arena_row.setSpacing(0)
         arena_row.addWidget(self.viewport, 1)
-        arena_row.addWidget(ArenaRuler("y"))
+        self.y_ruler = ArenaRuler("y", 40.0)
+        arena_row.addWidget(self.y_ruler)
         arena_layout.addLayout(arena_row, 1)
         x_ruler_row = QHBoxLayout()
         x_ruler_row.setContentsMargins(0, 0, 0, 0)
         x_ruler_row.setSpacing(0)
-        x_ruler_row.addWidget(ArenaRuler("x"), 1)
+        self.x_ruler = ArenaRuler("x", 64.0)
+        x_ruler_row.addWidget(self.x_ruler, 1)
         x_ruler_row.addSpacing(54)
         arena_layout.addLayout(x_ruler_row)
         splitter.addWidget(arena_panel)
@@ -307,12 +348,31 @@ class BoltzmannMainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage("Ready")
 
+    @staticmethod
+    def _make_arena_spin(value: float) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(4.0, 1000.0)
+        spin.setDecimals(1)
+        spin.setSingleStep(5.0)
+        spin.setValue(value)
+        return spin
+
+    def _build_settings_group(self) -> QGroupBox:
+        group = QGroupBox("Simulation settings")
+        form = QFormLayout(group)
+        self.arena_labels = tuple(QLabel(label) for label in ("Arena X (nm)", "Arena Y (nm)", "Arena Z (nm)"))
+        for label, spin in zip(self.arena_labels, self.arena_spins):
+            form.addRow(label, spin)
+        form.addRow("Particle count", self.particle_count_spin)
+        form.addRow("Initial speed (nm/s)", self.initial_speed_spin)
+        return group
+
     def _refresh_scenarios(self) -> None:
         dimension = _DIMENSIONS[self.dimension_combo.currentText()]
         previous = self.scenario_combo.currentText()
         labels = tuple(_SCENARIOS)
         if dimension == 1:
-            labels = labels[:2]
+            labels = labels[:2] + ("Custom settings",)
         self.scenario_combo.blockSignals(True)
         self.scenario_combo.clear()
         self.scenario_combo.addItems(labels)
@@ -324,12 +384,21 @@ class BoltzmannMainWindow(QMainWindow):
         if self.viewport.panda is None:
             return
         self._refresh_scenarios()
+        self._update_settings_fields()
+        self._update_rulers()
         dimension = _DIMENSIONS[label]
+        if _SCENARIOS.get(self.scenario_combo.currentText()) == "custom":
+            self._apply_custom_settings()
+            self._set_paused(False)
+            return
         self.viewport.panda.switch_dimension(dimension)
         self._apply_scenario()
         self._set_paused(False)
 
     def _change_scenario(self, _label: str) -> None:
+        if _SCENARIOS.get(self.scenario_combo.currentText()) == "custom":
+            self._apply_custom_settings()
+            return
         self._apply_scenario()
 
     def _apply_scenario(self) -> None:
@@ -339,8 +408,72 @@ class BoltzmannMainWindow(QMainWindow):
         scenario = _SCENARIOS[self.scenario_combo.currentText()]
         if scenario in ("forward_reaction", "reverse_reaction") and panda.active_dimension == 1:
             return
+        if scenario == "custom" and getattr(panda.scene, "custom_settings", None) is None:
+            self._apply_custom_settings()
+            return
+        if scenario != "custom" and getattr(panda.scene, "custom_settings", None) is not None:
+            dimension = panda.active_dimension
+            panda.switch_dimension(dimension, force=True)
+            default_sizes = {1: (64.0,), 2: (64.0, 40.0), 3: (64.0, 40.0, 40.0)}[dimension]
+            for spin, size in zip(self.arena_spins, default_sizes):
+                spin.setValue(size)
+            self._update_rulers()
         panda.scene._reset_simulation(scenario)
         self._set_paused(False)
+
+    def _build_custom_settings(self) -> SimulationSettings:
+        dimension = _DIMENSIONS[self.dimension_combo.currentText()]
+        return SimulationSettings(
+            arena_sizes=tuple(spin.value() for spin in self.arena_spins[:dimension]),
+            particle_types=(
+                ParticleTypeSettings(
+                    species="red",
+                    count=self.particle_count_spin.value(),
+                    mass=1.0,
+                    radius=0.75,
+                ),
+            ),
+            initial_speed=self.initial_speed_spin.value(),
+            random_seed=24,
+            piston=PistonSettings(speed=8.0),
+        )
+
+    def _apply_custom_settings(self) -> None:
+        panda = self.viewport.panda
+        if panda is None:
+            return
+        try:
+            settings = self._build_custom_settings()
+            panda.apply_simulation_settings(settings)
+        except ValueError as error:
+            QMessageBox.warning(self, "Invalid simulation settings", str(error))
+            return
+        self.scenario_combo.blockSignals(True)
+        self.scenario_combo.setCurrentText("Custom settings")
+        self.scenario_combo.blockSignals(False)
+        self._update_rulers()
+        self._set_paused(False)
+
+    def _update_settings_fields(self, *_args) -> None:
+        dimension = _DIMENSIONS[self.dimension_combo.currentText()]
+        if dimension == 1:
+            max_count = max(2, int(self.arena_spins[0].value() / 1.5) - 1)
+        else:
+            max_count = 500
+        self.particle_count_spin.setMaximum(max_count)
+        for axis, (label, spin) in enumerate(zip(self.arena_labels, self.arena_spins)):
+            visible = axis < dimension
+            label.setVisible(visible)
+            spin.setVisible(visible)
+
+    def _update_rulers(self) -> None:
+        dimension = _DIMENSIONS[self.dimension_combo.currentText()]
+        self.x_ruler.set_maximum(self.arena_spins[0].value())
+        vertical_axis = 1 if dimension == 2 else 2 if dimension == 3 else None
+        vertical_size = (
+            self.arena_spins[vertical_axis].value() if vertical_axis is not None else 20.0
+        )
+        self.y_ruler.set_maximum(vertical_size)
 
     def _set_paused(self, paused: bool) -> None:
         panda = self.viewport.panda

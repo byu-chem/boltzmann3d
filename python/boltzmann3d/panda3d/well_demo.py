@@ -3,6 +3,8 @@
 Run with ``PYTHONPATH=python python -m boltzmann3d.panda3d.well_demo``.
 """
 
+from dataclasses import replace
+
 from direct.showbase.ShowBase import ShowBase
 from direct.showbase.ShowBaseGlobal import globalClock
 from direct.gui.OnscreenText import OnscreenText
@@ -35,22 +37,33 @@ class EnergyWellScene:
     PISTON_SPEED = 8.0
     PISTON_COMPRESSED_LEVEL = 0.2
 
-    def __init__(self, app: ShowBase) -> None:
+    def __init__(
+        self, app: ShowBase, settings: SimulationSettings | None = None
+    ) -> None:
         self.app = app
+        self.custom_settings = settings
+        self.particle_count = 2 if settings is None else settings.particle_count
+        if settings is not None:
+            self.ARENA_WIDTH = settings.arena_sizes[0]
         self.root = app.render.attachNewNode("energy-well-demo")
         self.paused = False
         self.last_event = "Approaching the interaction well"
         self.mode = "pass"
-        self.piston_mode = PistonMode.ADIABATIC
+        self.piston_mode = (
+            settings.piston.mode
+            if settings is not None and settings.piston is not None
+            else PistonMode.ADIABATIC
+        )
 
         self._add_lighting()
         self._add_arena_and_well_markers()
         self._add_particles()
         self._add_instructions()
-        self._reset_simulation("pass")
+        self._reset_simulation("custom" if settings is not None else "pass")
 
-        app.accept("1", self._reset_simulation, ["pass"])
-        app.accept("2", self._reset_simulation, ["trap"])
+        if settings is None:
+            app.accept("1", self._reset_simulation, ["pass"])
+            app.accept("2", self._reset_simulation, ["trap"])
         app.accept("r", self._reset_current_mode)
         app.accept("space", self._toggle_pause)
         app.accept("p", self._toggle_piston)
@@ -94,7 +107,9 @@ class EnergyWellScene:
         markers.drawTo(marker_left, -0.05, self.ARENA_HEIGHT - 2.0)
         markers.moveTo(marker_right, -0.05, 2.0)
         markers.drawTo(marker_right, -0.05, self.ARENA_HEIGHT - 2.0)
-        self.root.attachNewNode(markers.create())
+        well_marker = self.root.attachNewNode(markers.create())
+        if self.custom_settings is not None:
+            well_marker.hide()
 
         piston_marker = LineSegs("movable-piston-marker")
         piston_marker.setThickness(4.0)
@@ -106,7 +121,12 @@ class EnergyWellScene:
     def _add_particles(self) -> None:
         self.sphere_model = self.app.loader.loadModel("models/misc/sphere")
         self.particle_nodes = []
-        for color in ((0.96, 0.18, 0.22, 1.0), (0.2, 0.62, 1.0, 1.0)):
+        colors = (
+            ((0.96, 0.18, 0.22, 1.0),) * self.particle_count
+            if self.custom_settings is not None
+            else ((0.96, 0.18, 0.22, 1.0), (0.2, 0.62, 1.0, 1.0))
+        )
+        for color in colors:
             sphere = self.sphere_model.copyTo(self.root)
             sphere.setScale(self.PARTICLE_RADIUS)
             sphere.setColor(*color)
@@ -115,7 +135,11 @@ class EnergyWellScene:
 
     def _add_instructions(self) -> None:
         self.instructions = OnscreenText(
-            text="1: pass  2: trapped  P: piston  I: piston mode  SPACE: pause  R: reset",
+            text=(
+                "1: pass  2: trapped  P: piston  I: piston mode  SPACE: pause  R: reset"
+                if self.custom_settings is None
+                else "P: piston  I: piston mode  SPACE: pause  R: reset"
+            ),
             pos=(-1.28, 0.92),
             scale=0.045,
             align=TextNode.ALeft,
@@ -135,6 +159,20 @@ class EnergyWellScene:
         self.mode = mode
         self.paused = False
         self.app.taskMgr.remove("energy-well-demo-update")
+
+        if mode == "custom" and self.custom_settings is not None:
+            settings = self.custom_settings
+            if settings.piston is not None:
+                settings = replace(
+                    settings,
+                    piston=replace(settings.piston, mode=self.piston_mode),
+                )
+            self.simulation = settings.build_simulation()
+            self.mode_label = "CUSTOM SETTINGS"
+            self.last_event = "Simulation built from desktop settings"
+            self._sync_particle_nodes()
+            self.app.taskMgr.add(self._update, "energy-well-demo-update")
+            return
 
         if mode == "pass":
             positions = (22.0, 42.0)
@@ -175,8 +213,16 @@ class EnergyWellScene:
         self.app.taskMgr.add(self._update, "energy-well-demo-update")
 
     def _sync_particle_nodes(self) -> None:
-        for particle, node in zip(self.simulation.particles, self.particle_nodes):
+        for index, node in enumerate(self.particle_nodes):
+            if index >= len(self.simulation.particles):
+                node.hide()
+                continue
+            node.show()
+            particle = self.simulation.particles[index]
             node.setPos(particle.position[0], 0.0, self.ARENA_HEIGHT / 2.0)
+            node.setScale(particle.radius)
+            if self.custom_settings is not None:
+                node.setColor(0.96, 0.18, 0.22, 1.0)
         self.piston_marker.setX(self.simulation.piston.position)
 
     def destroy(self) -> None:
@@ -240,7 +286,11 @@ class EnergyWellScene:
 
         first, second = self.simulation.particles
         separation = abs(first.position[0] - second.position[0])
-        state = "INSIDE WELL" if separation <= self.WELL_RADIUS else "OUTSIDE WELL"
+        state = (
+            "CUSTOM GAS"
+            if self.mode == "custom"
+            else "INSIDE WELL" if separation <= self.WELL_RADIUS else "OUTSIDE WELL"
+        )
         pause_label = "PAUSED" if self.paused else "RUNNING"
         self.status.setText(
             f"{self.mode_label}  |  {pause_label}  |  PISTON {self.piston_mode.value.upper()} "

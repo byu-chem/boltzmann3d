@@ -3,6 +3,7 @@
 Run with ``PYTHONPATH=python python -m boltzmann3d.panda3d.well_demo_3d``.
 """
 
+from dataclasses import replace
 import math
 
 from direct.gui.OnscreenText import OnscreenText
@@ -17,7 +18,13 @@ from panda3d.core import (
     WindowProperties,
 )
 
-from ..physics import Particle, Piston, PistonMode, ReactionRule, Simulation
+from ..physics import (
+    ParticleTypeSettings,
+    PistonMode,
+    PistonSettings,
+    ReactionRule,
+    SimulationSettings,
+)
 
 
 class EnergyWell3DScene:
@@ -35,14 +42,25 @@ class EnergyWell3DScene:
     PISTON_SPEED = 8.0
     PISTON_COMPRESSED_LEVEL = 0.2
 
-    def __init__(self, app: ShowBase) -> None:
+    def __init__(
+        self, app: ShowBase, settings: SimulationSettings | None = None
+    ) -> None:
         self.app = app
+        self.custom_settings = settings
+        self.particle_count = 2 if settings is None else settings.particle_count
+        if settings is not None:
+            self.ARENA_SIZES = settings.arena_sizes
+            self.WALL_WELL_WIDTH = min(self.WALL_WELL_WIDTH, min(settings.arena_sizes[1:]) / 2.0)
         self.root = app.render.attachNewNode("energy-well-3d-demo")
         self.paused = False
         self.wall_well_enabled = False
         self.heat_reservoir_enabled = False
         self.mode = "pass"
-        self.piston_mode = PistonMode.ADIABATIC
+        self.piston_mode = (
+            settings.piston.mode
+            if settings is not None and settings.piston is not None
+            else PistonMode.ADIABATIC
+        )
         self.last_event = "Approaching the interaction well in 3D"
 
         self._add_lighting()
@@ -50,12 +68,13 @@ class EnergyWell3DScene:
         self._add_wall_well_marker()
         self._add_particles()
         self._add_instructions()
-        self._reset_simulation("pass")
+        self._reset_simulation("custom" if settings is not None else "pass")
 
-        app.accept("1", self._reset_simulation, ["pass"])
-        app.accept("2", self._reset_simulation, ["trap"])
-        app.accept("3", self._reset_simulation, ["forward_reaction"])
-        app.accept("4", self._reset_simulation, ["reverse_reaction"])
+        if settings is None:
+            app.accept("1", self._reset_simulation, ["pass"])
+            app.accept("2", self._reset_simulation, ["trap"])
+            app.accept("3", self._reset_simulation, ["forward_reaction"])
+            app.accept("4", self._reset_simulation, ["reverse_reaction"])
         app.accept("r", self._reset_current_mode)
         app.accept("space", self._toggle_pause)
         app.accept("w", self._toggle_wall_well)
@@ -112,7 +131,12 @@ class EnergyWell3DScene:
     def _add_particles(self) -> None:
         sphere_model = self.app.loader.loadModel("models/misc/sphere")
         self.particle_nodes = []
-        for color in ((0.96, 0.18, 0.22, 1.0), (0.2, 0.62, 1.0, 1.0)):
+        colors = (
+            ((0.96, 0.18, 0.22, 1.0),) * self.particle_count
+            if self.custom_settings is not None
+            else ((0.96, 0.18, 0.22, 1.0), (0.2, 0.62, 1.0, 1.0))
+        )
+        for color in colors:
             sphere = sphere_model.copyTo(self.root)
             sphere.setScale(self.PARTICLE_RADIUS)
             sphere.setColor(*color)
@@ -134,7 +158,11 @@ class EnergyWell3DScene:
 
     def _add_instructions(self) -> None:
         self.instructions = OnscreenText(
-            text="1/2: well  3/4: reaction  P: piston  I: piston mode  W: wall well  H: reservoir  SPACE: pause  R: reset",
+            text=(
+                "1/2: well  3/4: reaction  P: piston  I: piston mode  W: wall well  H: reservoir  SPACE: pause  R: reset"
+                if self.custom_settings is None
+                else "P: piston  I: piston mode  W: wall well  H: reservoir  SPACE: pause  R: reset"
+            ),
             pos=(-1.28, 0.92),
             scale=0.045,
             align=TextNode.ALeft,
@@ -154,6 +182,29 @@ class EnergyWell3DScene:
         self.mode = mode
         self.paused = False
         self.app.taskMgr.remove("energy-well-3d-update")
+
+        if mode == "custom" and self.custom_settings is not None:
+            settings = self.custom_settings
+            updates = {}
+            if self.wall_well_enabled:
+                updates["wall_well_width"] = self.WALL_WELL_WIDTH
+                updates["wall_well_depth"] = self.WELL_DEPTH
+            if self.heat_reservoir_enabled:
+                updates["heat_reservoir_temperature"] = self.RESERVOIR_TEMPERATURE
+            if settings.piston is not None:
+                updates["piston"] = replace(settings.piston, mode=self.piston_mode)
+            if updates:
+                settings = replace(settings, **updates)
+            self.simulation = settings.build_simulation()
+            self.mode_label = "CUSTOM SETTINGS"
+            self.last_event = "Simulation built from desktop settings"
+            if self.wall_well_enabled:
+                self.wall_well_marker.show()
+            else:
+                self.wall_well_marker.hide()
+            self._sync_particle_nodes()
+            self.app.taskMgr.add(self._update, "energy-well-3d-update")
+            return
 
         if mode == "pass":
             # The particles miss direct contact but cross the well boundary
@@ -183,38 +234,38 @@ class EnergyWell3DScene:
                 self.last_event = "Blue products approach: a collision can make red reactants"
                 self.mode_label = "REVERSE REACTION"
 
-        particles = [
-            Particle(
-                position=position,
-                velocity=velocity,
-                mass=1.0,
-                radius=self.PARTICLE_RADIUS,
-                energy_well_depth=(
-                    self.WELL_DEPTH if mode in ("pass", "trap") else 0.0
+        settings = SimulationSettings(
+            arena_sizes=self.ARENA_SIZES,
+            particle_types=(
+                ParticleTypeSettings(
+                    species=species[0],
+                    count=2,
+                    mass=1.0,
+                    radius=self.PARTICLE_RADIUS,
+                    energy_well_depth=(
+                        self.WELL_DEPTH if mode in ("pass", "trap") else 0.0
+                    ),
                 ),
-                species=particle_species,
-            )
-            for position, velocity, particle_species in zip(positions, velocities, species)
-        ]
-        self.simulation = Simulation(
-            particles,
-            self.ARENA_SIZES,
+            ),
+            initial_positions=positions,
+            initial_velocities=velocities,
             interaction_radius_multiplier=self.INTERACTION_RADIUS_MULTIPLIER,
             wall_well_width=(self.WALL_WELL_WIDTH if self.wall_well_enabled else None),
             wall_well_depth=(self.WELL_DEPTH if self.wall_well_enabled else None),
             heat_reservoir_temperature=(
                 self.RESERVOIR_TEMPERATURE if self.heat_reservoir_enabled else None
             ),
-            reaction_rule=(
-                self.REACTION_RULE if mode in ("forward_reaction", "reverse_reaction") else None
+            reaction_rules=(
+                (self.REACTION_RULE,)
+                if mode in ("forward_reaction", "reverse_reaction")
+                else ()
             ),
-            piston=Piston(
-                self.ARENA_SIZES[1],
+            piston=PistonSettings(
                 speed=self.PISTON_SPEED,
+                mode=self.piston_mode,
             ),
         )
-        if self.piston_mode is PistonMode.ISOTHERMAL:
-            self.simulation.set_piston_mode(self.piston_mode)
+        self.simulation = settings.build_simulation()
         if self.wall_well_enabled:
             self.wall_well_marker.show()
         else:
@@ -223,8 +274,14 @@ class EnergyWell3DScene:
         self.app.taskMgr.add(self._update, "energy-well-3d-update")
 
     def _sync_particle_nodes(self) -> None:
-        for particle, node in zip(self.simulation.particles, self.particle_nodes):
+        for index, node in enumerate(self.particle_nodes):
+            if index >= len(self.simulation.particles):
+                node.hide()
+                continue
+            node.show()
+            particle = self.simulation.particles[index]
             node.setPos(*particle.position)
+            node.setScale(particle.radius)
             node.setColor(
                 (0.96, 0.18, 0.22, 1.0)
                 if particle.species == "red"
@@ -316,7 +373,11 @@ class EnergyWell3DScene:
         delta_ke = 0.0 if thermostat is None else thermostat.delta_ke_joules
         first, second = self.simulation.particles
         separation = math.dist(first.position, second.position)
-        state = "INSIDE WELL" if separation <= self.WELL_RADIUS else "OUTSIDE WELL"
+        state = (
+            "CUSTOM GAS"
+            if self.mode == "custom"
+            else "INSIDE WELL" if separation <= self.WELL_RADIUS else "OUTSIDE WELL"
+        )
         pause_label = "PAUSED" if self.paused else "RUNNING"
         wall_label = "ON" if self.wall_well_enabled else "OFF"
         reservoir_label = (
