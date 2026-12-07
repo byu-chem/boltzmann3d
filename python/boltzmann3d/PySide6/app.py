@@ -20,6 +20,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QAction, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -249,6 +250,7 @@ class BoltzmannMainWindow(QMainWindow):
 
         self._refresh_scenarios()
         self._update_settings_fields()
+        self._update_boundary_fields()
         self._update_rulers()
         self._ui_timer = QTimer(self)
         self._ui_timer.setInterval(300)
@@ -364,7 +366,48 @@ class BoltzmannMainWindow(QMainWindow):
         for label, spin in zip(self.arena_labels, self.arena_spins):
             form.addRow(label, spin)
         form.addRow("Particle count", self.particle_count_spin)
+        self.species_combo = QComboBox()
+        self.species_combo.addItem("Red", "red")
+        self.species_combo.addItem("Blue", "blue")
+        self.mass_spin = QDoubleSpinBox()
+        self.mass_spin.setRange(0.001, 1000.0)
+        self.mass_spin.setDecimals(3)
+        self.mass_spin.setSingleStep(0.5)
+        self.mass_spin.setValue(1.0)
+        self.radius_spin = QDoubleSpinBox()
+        self.radius_spin.setRange(0.05, 10.0)
+        self.radius_spin.setDecimals(2)
+        self.radius_spin.setSingleStep(0.25)
+        self.radius_spin.setValue(0.75)
+        form.addRow("Particle type", self.species_combo)
+        form.addRow("Particle mass", self.mass_spin)
+        form.addRow("Particle radius (nm)", self.radius_spin)
         form.addRow("Initial speed (nm/s)", self.initial_speed_spin)
+        self.boundary_combo = QComboBox()
+        self.boundary_combo.addItem("Reflecting", "reflecting")
+        self.boundary_combo.addItem("Periodic", "periodic")
+        self.boundary_combo.addItem("Divided", "divided")
+        self.divider_width_spin = QDoubleSpinBox()
+        self.divider_width_spin.setRange(0.0, 20.0)
+        self.divider_width_spin.setDecimals(2)
+        self.divider_width_spin.setSingleStep(0.25)
+        self.divider_width_spin.setValue(0.5)
+        self.hole_enabled_check = QCheckBox("Add a hole")
+        self.hole_diameter_spin = QDoubleSpinBox()
+        self.hole_diameter_spin.setRange(0.5, 1000.0)
+        self.hole_diameter_spin.setDecimals(1)
+        self.hole_diameter_spin.setSingleStep(1.0)
+        self.hole_diameter_spin.setValue(4.0)
+        self.hole_open_check = QCheckBox("Hole is open")
+        self.hole_open_check.setChecked(True)
+        self.boundary_combo.currentIndexChanged.connect(self._update_boundary_fields)
+        self.hole_enabled_check.toggled.connect(self._update_boundary_fields)
+        form.addRow("Boundary", self.boundary_combo)
+        form.addRow("Divider half-width (nm)", self.divider_width_spin)
+        form.addRow(self.hole_enabled_check)
+        form.addRow("Hole diameter (nm)", self.hole_diameter_spin)
+        form.addRow(self.hole_open_check)
+        self._update_boundary_fields()
         return group
 
     def _refresh_scenarios(self) -> None:
@@ -427,15 +470,27 @@ class BoltzmannMainWindow(QMainWindow):
             arena_sizes=tuple(spin.value() for spin in self.arena_spins[:dimension]),
             particle_types=(
                 ParticleTypeSettings(
-                    species="red",
+                    species=self.species_combo.currentData(),
                     count=self.particle_count_spin.value(),
-                    mass=1.0,
-                    radius=0.75,
+                    mass=self.mass_spin.value(),
+                    radius=self.radius_spin.value(),
                 ),
             ),
             initial_speed=self.initial_speed_spin.value(),
             random_seed=24,
-            piston=PistonSettings(speed=8.0),
+            boundary_mode=self.boundary_combo.currentData(),
+            divider_half_width=self.divider_width_spin.value(),
+            hole_diameter=(
+                self.hole_diameter_spin.value()
+                if dimension >= 2 and self.hole_enabled_check.isChecked()
+                else None
+            ),
+            hole_open=self.hole_open_check.isChecked(),
+            piston=(
+                PistonSettings(speed=8.0)
+                if self.boundary_combo.currentData() == "reflecting"
+                else None
+            ),
         )
 
     def _apply_custom_settings(self) -> None:
@@ -465,6 +520,15 @@ class BoltzmannMainWindow(QMainWindow):
             visible = axis < dimension
             label.setVisible(visible)
             spin.setVisible(visible)
+
+    def _update_boundary_fields(self, *_args) -> None:
+        divided = self.boundary_combo.currentData() == "divided"
+        supports_hole = _DIMENSIONS[self.dimension_combo.currentText()] >= 2
+        hole_enabled = divided and supports_hole and self.hole_enabled_check.isChecked()
+        self.divider_width_spin.setVisible(divided)
+        self.hole_enabled_check.setVisible(divided and supports_hole)
+        self.hole_diameter_spin.setVisible(hole_enabled)
+        self.hole_open_check.setVisible(hole_enabled)
 
     def _update_rulers(self) -> None:
         dimension = _DIMENSIONS[self.dimension_combo.currentText()]

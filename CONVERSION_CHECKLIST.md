@@ -67,9 +67,9 @@ This checklist tracks feature parity between the Java application and the Python
 - [x] Generate configurable initial particle positions and velocities for realistic multi-particle simulations with reproducible random seeds and overlap avoidance (`SimulationSettings.build_simulation`).
 - [x] Add a Python simulation-settings model for particle types/counts, arena dimensions and mode, wells, reactions, piston, and thermostat options (`physics/settings.py`).
 - [ ] Decide whether Python must load and save Java `.set` files; implement that compatibility if it remains a requirement.
-- [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, a Matplotlib speed histogram, and custom-run controls for arena dimensions, particle count, and initial speed; broader physics settings and readouts remain.
+- [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, a Matplotlib speed histogram, and custom-run controls for arena dimensions, particle count/type/mass/radius, initial speed, boundary mode, divider thickness, and optional divider-hole settings; broader physics settings and readouts remain.
 - [x] Embed the existing Panda3D prototype in the PySide6 desktop window.
-- [ ] Replace the hard-coded two-particle demos with configurable simulations. The desktop now has a custom settings mode for arena dimensions, particle count, and initial speed; the existing two-particle scenarios remain as presets.
+- [ ] Replace the hard-coded two-particle demos with configurable simulations. The desktop now has a custom settings mode for arena dimensions, particle count/type/mass/radius, initial speed, and boundary configuration; the existing two-particle scenarios remain as presets.
 - [ ] Add stepping and simulation-speed controls. Dimension, pause/resume, and reset controls are available in the initial interface.
 
 ## Statistics, plots, and delivery

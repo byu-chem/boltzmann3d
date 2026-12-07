@@ -117,6 +117,21 @@ class EnergyWellScene:
         piston_marker.moveTo(0.0, -0.08, 0.0)
         piston_marker.drawTo(0.0, -0.08, self.ARENA_HEIGHT)
         self.piston_marker = self.root.attachNewNode(piston_marker.create())
+        if (
+            self.custom_settings is not None
+            and self.custom_settings.boundary_mode == "divided"
+        ):
+            divider = LineSegs("custom-divider")
+            divider.setThickness(3.0)
+            divider.setColor(0.95, 0.48, 0.28, 1.0)
+            center = self.ARENA_WIDTH / 2.0
+            half_width = self.custom_settings.divider_half_width
+            for x in (center - half_width, center + half_width):
+                divider.moveTo(x, -0.1, 0.0)
+                divider.drawTo(x, -0.1, self.ARENA_HEIGHT)
+            self.root.attachNewNode(divider.create())
+        if self.custom_settings is not None and self.custom_settings.piston is None:
+            self.piston_marker.hide()
 
     def _add_particles(self) -> None:
         self.sphere_model = self.app.loader.loadModel("models/misc/sphere")
@@ -222,8 +237,13 @@ class EnergyWellScene:
             node.setPos(particle.position[0], 0.0, self.ARENA_HEIGHT / 2.0)
             node.setScale(particle.radius)
             if self.custom_settings is not None:
-                node.setColor(0.96, 0.18, 0.22, 1.0)
-        self.piston_marker.setX(self.simulation.piston.position)
+                node.setColor(
+                    (0.96, 0.18, 0.22, 1.0)
+                    if particle.species == "red"
+                    else (0.2, 0.62, 1.0, 1.0)
+                )
+        if self.simulation.piston is not None:
+            self.piston_marker.setX(self.simulation.piston.position)
 
     def destroy(self) -> None:
         """Remove this scene before the Panda3D app switches dimensions."""
@@ -241,6 +261,9 @@ class EnergyWellScene:
         self._reset_simulation(self.mode)
 
     def _toggle_piston(self) -> None:
+        if self.simulation.piston is None:
+            self.last_event = "No piston with these boundary settings"
+            return
         target = self.simulation.piston.target_level
         next_target = 0.0 if target > 0.0 else self.PISTON_COMPRESSED_LEVEL
         self.simulation.set_piston_target_level(
@@ -250,6 +273,9 @@ class EnergyWellScene:
         self.last_event = f"Piston moving {direction}"
 
     def _toggle_piston_mode(self) -> None:
+        if self.simulation.piston is None:
+            self.last_event = "No piston with these boundary settings"
+            return
         self.piston_mode = (
             PistonMode.ADIABATIC
             if self.piston_mode is PistonMode.ISOTHERMAL
@@ -280,7 +306,8 @@ class EnergyWellScene:
             self._sync_particle_nodes()
 
         piston = self.simulation.piston
-        self.piston_marker.setX(piston.position)
+        if piston is not None:
+            self.piston_marker.setX(piston.position)
         thermostat = self.simulation.thermostat
         delta_ke = 0.0 if thermostat is None else thermostat.delta_ke_joules
 
@@ -292,9 +319,19 @@ class EnergyWellScene:
             else "INSIDE WELL" if separation <= self.WELL_RADIUS else "OUTSIDE WELL"
         )
         pause_label = "PAUSED" if self.paused else "RUNNING"
+        boundary_label = (
+            self.custom_settings.boundary_mode.upper()
+            if self.custom_settings is not None
+            else "REFLECTING"
+        )
+        piston_label = (
+            f"PISTON {self.piston_mode.value.upper()} X={piston.position:.1f}"
+            if piston is not None
+            else "NO PISTON"
+        )
         self.status.setText(
-            f"{self.mode_label}  |  {pause_label}  |  PISTON {self.piston_mode.value.upper()} "
-            f"X={piston.position:.1f}  |  ΔKE={delta_ke:+.2e} J  |  {state}  |  "
+            f"{self.mode_label}  |  {pause_label}  |  {boundary_label}  |  {piston_label} "
+            f"|  ΔKE={delta_ke:+.2e} J  |  {state}  |  "
             f"v=({first.velocity[0]:+.2f}, {second.velocity[0]:+.2f})  |  "
             f"t={self.simulation.current_time:.2f} s\n{self.last_event}"
         )

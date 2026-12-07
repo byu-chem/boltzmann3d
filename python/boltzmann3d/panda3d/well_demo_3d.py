@@ -127,6 +127,49 @@ class EnergyWell3DScene:
         piston.drawTo(0.0, 0.0, height)
         piston.drawTo(0.0, 0.0, 0.0)
         self.piston_marker = self.root.attachNewNode(piston.create())
+        settings = self.custom_settings
+        if settings is not None and settings.boundary_mode == "divided":
+            divider = LineSegs("custom-divider")
+            divider.setThickness(3.0)
+            divider.setColor(0.95, 0.48, 0.28, 1.0)
+            center_x = width / 2.0
+            half_width = settings.divider_half_width
+            open_radius = (
+                settings.hole_diameter / 2.0
+                if settings.hole_diameter is not None and settings.hole_open
+                else 0.0
+            )
+            center_y, center_z = depth / 2.0, height / 2.0
+            y_low, y_high = center_y - open_radius, center_y + open_radius
+            z_low, z_high = center_z - open_radius, center_z + open_radius
+            for x in (center_x - half_width, center_x + half_width):
+                if open_radius:
+                    for z in (0.0, height):
+                        divider.moveTo(x, 0.0, z)
+                        divider.drawTo(x, y_low, z)
+                        divider.moveTo(x, y_high, z)
+                        divider.drawTo(x, depth, z)
+                    for y in (0.0, depth):
+                        divider.moveTo(x, y, 0.0)
+                        divider.drawTo(x, y, z_low)
+                        divider.moveTo(x, y, z_high)
+                        divider.drawTo(x, y, height)
+                    for y in (y_low, y_high):
+                        divider.moveTo(x, y, z_low)
+                        divider.drawTo(x, y, z_high)
+                    for z in (z_low, z_high):
+                        divider.moveTo(x, y_low, z)
+                        divider.drawTo(x, y_high, z)
+                else:
+                    for y in (0.0, depth):
+                        divider.moveTo(x, y, 0.0)
+                        divider.drawTo(x, y, height)
+                    for z in (0.0, height):
+                        divider.moveTo(x, 0.0, z)
+                        divider.drawTo(x, depth, z)
+            self.root.attachNewNode(divider.create())
+        if settings is not None and settings.piston is None:
+            self.piston_marker.hide()
 
     def _add_particles(self) -> None:
         sphere_model = self.app.loader.loadModel("models/misc/sphere")
@@ -287,7 +330,8 @@ class EnergyWell3DScene:
                 if particle.species == "red"
                 else (0.2, 0.62, 1.0, 1.0)
             )
-        self.piston_marker.setY(self.simulation.piston.position)
+        if self.simulation.piston is not None:
+            self.piston_marker.setY(self.simulation.piston.position)
 
     def destroy(self) -> None:
         """Remove this scene before the Panda3D app switches dimensions."""
@@ -305,18 +349,27 @@ class EnergyWell3DScene:
         self._reset_simulation(self.mode)
 
     def _toggle_wall_well(self) -> None:
+        if self.mode == "custom" and self.custom_settings.boundary_mode == "periodic":
+            self.last_event = "Wall wells require nonperiodic boundaries"
+            return
         self.wall_well_enabled = not self.wall_well_enabled
         if not self.wall_well_enabled:
             self.heat_reservoir_enabled = False
         self._reset_simulation(self.mode)
 
     def _toggle_heat_reservoir(self) -> None:
+        if self.mode == "custom" and self.custom_settings.boundary_mode == "periodic":
+            self.last_event = "A heat reservoir requires nonperiodic boundaries"
+            return
         self.heat_reservoir_enabled = not self.heat_reservoir_enabled
         if self.heat_reservoir_enabled:
             self.wall_well_enabled = True
         self._reset_simulation(self.mode)
 
     def _toggle_piston(self) -> None:
+        if self.simulation.piston is None:
+            self.last_event = "No piston with these boundary settings"
+            return
         target = self.simulation.piston.target_level
         next_target = 0.0 if target > 0.0 else self.PISTON_COMPRESSED_LEVEL
         self.simulation.set_piston_target_level(
@@ -326,6 +379,9 @@ class EnergyWell3DScene:
         self.last_event = f"Piston moving {direction}"
 
     def _toggle_piston_mode(self) -> None:
+        if self.simulation.piston is None:
+            self.last_event = "No piston with these boundary settings"
+            return
         self.piston_mode = (
             PistonMode.ADIABATIC
             if self.piston_mode is PistonMode.ISOTHERMAL
@@ -368,7 +424,8 @@ class EnergyWell3DScene:
             self._sync_particle_nodes()
 
         piston = self.simulation.piston
-        self.piston_marker.setY(piston.position)
+        if piston is not None:
+            self.piston_marker.setY(piston.position)
         thermostat = self.simulation.thermostat
         delta_ke = 0.0 if thermostat is None else thermostat.delta_ke_joules
         first, second = self.simulation.particles
@@ -385,9 +442,19 @@ class EnergyWell3DScene:
             if self.heat_reservoir_enabled
             else "OFF"
         )
+        boundary_label = (
+            self.custom_settings.boundary_mode.upper()
+            if self.custom_settings is not None
+            else "REFLECTING"
+        )
+        piston_label = (
+            f"PISTON {self.piston_mode.value.upper()} Y={piston.position:.1f}"
+            if piston is not None
+            else "NO PISTON"
+        )
         self.status.setText(
-            f"{self.mode_label}  |  {pause_label}  |  PISTON {self.piston_mode.value.upper()} "
-            f"Y={piston.position:.1f}  |  ΔKE={delta_ke:+.2e} J  |  "
+            f"{self.mode_label}  |  {pause_label}  |  {boundary_label}  |  {piston_label} "
+            f"|  ΔKE={delta_ke:+.2e} J  |  "
             f"WALL WELL {wall_label}  |  "
             f"RESERVOIR {reservoir_label}  |  {state}  |  "
             f"separation={separation:.2f}  |  t={self.simulation.current_time:.2f}\n"
