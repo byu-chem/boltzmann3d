@@ -37,7 +37,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..panda3d.app import BoltzmannApp
-from ..physics import ParticleTypeSettings, PistonSettings, SimulationSettings
+from ..physics import (
+    ParticleTypeSettings,
+    PistonSettings,
+    ReactionRule,
+    SimulationSettings,
+)
 
 
 _DIMENSIONS = {"1D": 1, "2D": 2, "3D": 3}
@@ -224,9 +229,12 @@ class BoltzmannMainWindow(QMainWindow):
         self.reset_button = QPushButton("Reset")
         self.apply_settings_button = QPushButton("Apply settings")
         self.arena_spins = tuple(self._make_arena_spin(value) for value in (64, 40, 40))
-        self.particle_count_spin = QSpinBox()
-        self.particle_count_spin.setRange(2, 500)
-        self.particle_count_spin.setValue(20)
+        self.red_count_spin = QSpinBox()
+        self.red_count_spin.setRange(0, 500)
+        self.red_count_spin.setValue(20)
+        self.blue_count_spin = QSpinBox()
+        self.blue_count_spin.setRange(0, 500)
+        self.blue_count_spin.setValue(0)
         self.initial_speed_spin = QDoubleSpinBox()
         self.initial_speed_spin.setRange(0.0, 1000.0)
         self.initial_speed_spin.setDecimals(2)
@@ -365,10 +373,8 @@ class BoltzmannMainWindow(QMainWindow):
         self.arena_labels = tuple(QLabel(label) for label in ("Arena X (nm)", "Arena Y (nm)", "Arena Z (nm)"))
         for label, spin in zip(self.arena_labels, self.arena_spins):
             form.addRow(label, spin)
-        form.addRow("Particle count", self.particle_count_spin)
-        self.species_combo = QComboBox()
-        self.species_combo.addItem("Red", "red")
-        self.species_combo.addItem("Blue", "blue")
+        form.addRow("Red particle count", self.red_count_spin)
+        form.addRow("Blue particle count", self.blue_count_spin)
         self.mass_spin = QDoubleSpinBox()
         self.mass_spin.setRange(0.001, 1000.0)
         self.mass_spin.setDecimals(3)
@@ -379,7 +385,6 @@ class BoltzmannMainWindow(QMainWindow):
         self.radius_spin.setDecimals(2)
         self.radius_spin.setSingleStep(0.25)
         self.radius_spin.setValue(0.75)
-        form.addRow("Particle type", self.species_combo)
         form.addRow("Particle mass", self.mass_spin)
         form.addRow("Particle radius (nm)", self.radius_spin)
         form.addRow("Initial speed (nm/s)", self.initial_speed_spin)
@@ -387,6 +392,28 @@ class BoltzmannMainWindow(QMainWindow):
         self.boundary_combo.addItem("Reflecting", "reflecting")
         self.boundary_combo.addItem("Periodic", "periodic")
         self.boundary_combo.addItem("Divided", "divided")
+        self.pair_well_enabled_check = QCheckBox("Enable attractive pair well")
+        self.pair_well_range_spin = QDoubleSpinBox()
+        self.pair_well_range_spin.setRange(1.01, 10.0)
+        self.pair_well_range_spin.setDecimals(2)
+        self.pair_well_range_spin.setSingleStep(0.25)
+        self.pair_well_range_spin.setValue(2.0)
+        self.pair_well_depth_spin = QDoubleSpinBox()
+        self.pair_well_depth_spin.setRange(0.01, 1000.0)
+        self.pair_well_depth_spin.setDecimals(2)
+        self.pair_well_depth_spin.setSingleStep(0.5)
+        self.pair_well_depth_spin.setValue(2.0)
+        self.reaction_enabled_check = QCheckBox("Enable reversible red ↔ blue reaction")
+        self.forward_activation_spin = QDoubleSpinBox()
+        self.forward_activation_spin.setRange(0.0, 1000.0)
+        self.forward_activation_spin.setDecimals(6)
+        self.forward_activation_spin.setSingleStep(0.0001)
+        self.forward_activation_spin.setValue(0.0001)
+        self.reverse_activation_spin = QDoubleSpinBox()
+        self.reverse_activation_spin.setRange(0.0, 1000.0)
+        self.reverse_activation_spin.setDecimals(6)
+        self.reverse_activation_spin.setSingleStep(0.0001)
+        self.reverse_activation_spin.setValue(0.00005)
         self.divider_width_spin = QDoubleSpinBox()
         self.divider_width_spin.setRange(0.0, 20.0)
         self.divider_width_spin.setDecimals(2)
@@ -401,13 +428,26 @@ class BoltzmannMainWindow(QMainWindow):
         self.hole_open_check = QCheckBox("Hole is open")
         self.hole_open_check.setChecked(True)
         self.boundary_combo.currentIndexChanged.connect(self._update_boundary_fields)
+        self.boundary_combo.currentIndexChanged.connect(self._update_pair_well_fields)
+        self.pair_well_enabled_check.toggled.connect(self._update_pair_well_fields)
+        self.reaction_enabled_check.toggled.connect(self._update_reaction_fields)
+        self.red_count_spin.valueChanged.connect(self._update_reaction_fields)
+        self.blue_count_spin.valueChanged.connect(self._update_reaction_fields)
         self.hole_enabled_check.toggled.connect(self._update_boundary_fields)
         form.addRow("Boundary", self.boundary_combo)
+        form.addRow(self.pair_well_enabled_check)
+        form.addRow("Pair-well range multiplier", self.pair_well_range_spin)
+        form.addRow("Pair-well depth", self.pair_well_depth_spin)
+        form.addRow(self.reaction_enabled_check)
+        form.addRow("Forward activation (kJ/mol)", self.forward_activation_spin)
+        form.addRow("Reverse activation (kJ/mol)", self.reverse_activation_spin)
         form.addRow("Divider half-width (nm)", self.divider_width_spin)
         form.addRow(self.hole_enabled_check)
         form.addRow("Hole diameter (nm)", self.hole_diameter_spin)
         form.addRow(self.hole_open_check)
         self._update_boundary_fields()
+        self._update_pair_well_fields()
+        self._update_reaction_fields()
         return group
 
     def _refresh_scenarios(self) -> None:
@@ -468,17 +508,44 @@ class BoltzmannMainWindow(QMainWindow):
         dimension = _DIMENSIONS[self.dimension_combo.currentText()]
         return SimulationSettings(
             arena_sizes=tuple(spin.value() for spin in self.arena_spins[:dimension]),
-            particle_types=(
+            particle_types=tuple(
                 ParticleTypeSettings(
-                    species=self.species_combo.currentData(),
-                    count=self.particle_count_spin.value(),
+                    species=species,
+                    count=count,
                     mass=self.mass_spin.value(),
                     radius=self.radius_spin.value(),
-                ),
+                    energy_well_depth=(
+                        self.pair_well_depth_spin.value()
+                        if self.pair_well_enabled_check.isChecked()
+                        and self.boundary_combo.currentData() != "periodic"
+                        else 0.0
+                    ),
+                )
+                for species, count in (
+                    ("red", self.red_count_spin.value()),
+                    ("blue", self.blue_count_spin.value()),
+                )
+                if count > 0
             ),
             initial_speed=self.initial_speed_spin.value(),
             random_seed=24,
             boundary_mode=self.boundary_combo.currentData(),
+            interaction_radius_multiplier=(
+                self.pair_well_range_spin.value()
+                if self.pair_well_enabled_check.isChecked()
+                and self.boundary_combo.currentData() != "periodic"
+                else None
+            ),
+            reaction_rules=(
+                (
+                    ReactionRule(
+                        forward_activation_energy=self.forward_activation_spin.value(),
+                        reverse_activation_energy=self.reverse_activation_spin.value(),
+                    ),
+                )
+                if self.reaction_enabled_check.isChecked()
+                else ()
+            ),
             divider_half_width=self.divider_width_spin.value(),
             hole_diameter=(
                 self.hole_diameter_spin.value()
@@ -515,7 +582,8 @@ class BoltzmannMainWindow(QMainWindow):
             max_count = max(2, int(self.arena_spins[0].value() / 1.5) - 1)
         else:
             max_count = 500
-        self.particle_count_spin.setMaximum(max_count)
+        self.red_count_spin.setMaximum(max_count)
+        self.blue_count_spin.setMaximum(max_count)
         for axis, (label, spin) in enumerate(zip(self.arena_labels, self.arena_spins)):
             visible = axis < dimension
             label.setVisible(visible)
@@ -529,6 +597,24 @@ class BoltzmannMainWindow(QMainWindow):
         self.hole_enabled_check.setVisible(divided and supports_hole)
         self.hole_diameter_spin.setVisible(hole_enabled)
         self.hole_open_check.setVisible(hole_enabled)
+
+    def _update_pair_well_fields(self, *_args) -> None:
+        periodic = self.boundary_combo.currentData() == "periodic"
+        if periodic and self.pair_well_enabled_check.isChecked():
+            self.pair_well_enabled_check.setChecked(False)
+        enabled = self.pair_well_enabled_check.isChecked() and not periodic
+        self.pair_well_enabled_check.setEnabled(not periodic)
+        self.pair_well_range_spin.setVisible(enabled)
+        self.pair_well_depth_spin.setVisible(enabled)
+
+    def _update_reaction_fields(self, *_args) -> None:
+        has_both_species = self.red_count_spin.value() > 0 and self.blue_count_spin.value() > 0
+        if not has_both_species and self.reaction_enabled_check.isChecked():
+            self.reaction_enabled_check.setChecked(False)
+        self.reaction_enabled_check.setEnabled(has_both_species)
+        enabled = has_both_species and self.reaction_enabled_check.isChecked()
+        self.forward_activation_spin.setVisible(enabled)
+        self.reverse_activation_spin.setVisible(enabled)
 
     def _update_rulers(self) -> None:
         dimension = _DIMENSIONS[self.dimension_combo.currentText()]

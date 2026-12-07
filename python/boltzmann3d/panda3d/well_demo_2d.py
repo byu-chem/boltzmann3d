@@ -366,6 +366,7 @@ class EnergyWell2DScene:
             target_time = (
                 self.simulation.current_time + frame_time * self.SIMULATION_SPEED
             )
+            previous_species = tuple(particle.species for particle in self.simulation.particles)
             events = self.simulation.advance_to(target_time)
             for event in events:
                 if event.kind == "well_entry":
@@ -377,7 +378,16 @@ class EnergyWell2DScene:
                     else:
                         self.last_event = "Exited well: radial relative speed decreased"
                 elif event.kind == "particle":
-                    if self.mode == "forward_reaction":
+                    indices = event.particle_indices
+                    species_changed = any(
+                        self.simulation.particles[index].species != previous_species[index]
+                        for index in indices
+                    )
+                    if species_changed and self.simulation.particles[indices[0]].species == "blue":
+                        self.last_event = "Forward reaction: red reactants became blue products"
+                    elif species_changed:
+                        self.last_event = "Reverse reaction: blue products became red reactants"
+                    elif self.mode == "forward_reaction":
                         self.last_event = "Forward reaction: red reactants became blue products"
                     elif self.mode == "reverse_reaction":
                         self.last_event = "Reverse reaction: blue products became red reactants"

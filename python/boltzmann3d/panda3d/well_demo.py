@@ -45,6 +45,12 @@ class EnergyWellScene:
         self.particle_count = 2 if settings is None else settings.particle_count
         if settings is not None:
             self.ARENA_WIDTH = settings.arena_sizes[0]
+            if settings.interaction_radius_multiplier is not None:
+                self.WELL_RADIUS = (
+                    settings.interaction_radius_multiplier
+                    * 2.0
+                    * settings.particle_types[0].radius
+                )
         self.root = app.render.attachNewNode("energy-well-demo")
         self.paused = False
         self.last_event = "Approaching the interaction well"
@@ -107,9 +113,12 @@ class EnergyWellScene:
         markers.drawTo(marker_left, -0.05, self.ARENA_HEIGHT - 2.0)
         markers.moveTo(marker_right, -0.05, 2.0)
         markers.drawTo(marker_right, -0.05, self.ARENA_HEIGHT - 2.0)
-        well_marker = self.root.attachNewNode(markers.create())
-        if self.custom_settings is not None:
-            well_marker.hide()
+        self.well_marker = self.root.attachNewNode(markers.create())
+        if (
+            self.custom_settings is not None
+            and self.custom_settings.interaction_radius_multiplier is None
+        ):
+            self.well_marker.hide()
 
         piston_marker = LineSegs("movable-piston-marker")
         piston_marker.setThickness(4.0)
@@ -228,6 +237,14 @@ class EnergyWellScene:
         self.app.taskMgr.add(self._update, "energy-well-demo-update")
 
     def _sync_particle_nodes(self) -> None:
+        if (
+            self.custom_settings is not None
+            and self.custom_settings.interaction_radius_multiplier is not None
+            and len(self.simulation.particles) >= 2
+        ):
+            first, second = self.simulation.particles[:2]
+            pair_midpoint = (first.position[0] + second.position[0]) / 2.0
+            self.well_marker.setX(pair_midpoint - self.ARENA_WIDTH / 2.0)
         for index, node in enumerate(self.particle_nodes):
             if index >= len(self.simulation.particles):
                 node.hide()
@@ -290,6 +307,7 @@ class EnergyWellScene:
             target_time = (
                 self.simulation.current_time + frame_time * self.SIMULATION_SPEED
             )
+            previous_species = tuple(particle.species for particle in self.simulation.particles)
             events = self.simulation.advance_to(target_time)
             for event in events:
                 if event.kind == "well_entry":
@@ -300,7 +318,14 @@ class EnergyWellScene:
                     else:
                         self.last_event = "Exited well: relative speed decreased"
                 elif event.kind == "particle":
-                    self.last_event = "Hard-sphere collision"
+                    indices = event.particle_indices
+                    if any(
+                        self.simulation.particles[index].species != previous_species[index]
+                        for index in indices
+                    ):
+                        self.last_event = "Reaction changed particle species"
+                    else:
+                        self.last_event = "Hard-sphere collision"
                 elif event.kind == "piston":
                     self.last_event = "Particle collided with the moving piston"
             self._sync_particle_nodes()
