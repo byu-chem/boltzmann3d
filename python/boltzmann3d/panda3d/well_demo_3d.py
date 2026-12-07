@@ -50,11 +50,21 @@ class EnergyWell3DScene:
         self.particle_count = 2 if settings is None else settings.particle_count
         if settings is not None:
             self.ARENA_SIZES = settings.arena_sizes
-            self.WALL_WELL_WIDTH = min(self.WALL_WELL_WIDTH, min(settings.arena_sizes[1:]) / 2.0)
+            self.WALL_WELL_WIDTH = (
+                settings.wall_well_width
+                if settings.wall_well_width is not None
+                else min(self.WALL_WELL_WIDTH, min(settings.arena_sizes[1:]) / 2.0)
+            )
+            if settings.wall_well_depth is not None:
+                self.WELL_DEPTH = settings.wall_well_depth
+            if settings.heat_reservoir_temperature is not None:
+                self.RESERVOIR_TEMPERATURE = settings.heat_reservoir_temperature
         self.root = app.render.attachNewNode("energy-well-3d-demo")
         self.paused = False
-        self.wall_well_enabled = False
-        self.heat_reservoir_enabled = False
+        self.wall_well_enabled = settings is not None and settings.wall_well_width is not None
+        self.heat_reservoir_enabled = (
+            settings is not None and settings.heat_reservoir_temperature is not None
+        )
         self.mode = "pass"
         self.piston_mode = (
             settings.piston.mode
@@ -77,8 +87,9 @@ class EnergyWell3DScene:
             app.accept("4", self._reset_simulation, ["reverse_reaction"])
         app.accept("r", self._reset_current_mode)
         app.accept("space", self._toggle_pause)
-        app.accept("w", self._toggle_wall_well)
-        app.accept("h", self._toggle_heat_reservoir)
+        if settings is None:
+            app.accept("w", self._toggle_wall_well)
+            app.accept("h", self._toggle_heat_reservoir)
         app.accept("p", self._toggle_piston)
         app.accept("i", self._toggle_piston_mode)
 
@@ -204,7 +215,7 @@ class EnergyWell3DScene:
             text=(
                 "1/2: well  3/4: reaction  P: piston  I: piston mode  W: wall well  H: reservoir  SPACE: pause  R: reset"
                 if self.custom_settings is None
-                else "P: piston  I: piston mode  W: wall well  H: reservoir  SPACE: pause  R: reset"
+                else "P: piston  I: piston mode  SPACE: pause  R: reset; set wells in desktop"
             ),
             pos=(-1.28, 0.92),
             scale=0.045,
@@ -229,11 +240,6 @@ class EnergyWell3DScene:
         if mode == "custom" and self.custom_settings is not None:
             settings = self.custom_settings
             updates = {}
-            if self.wall_well_enabled:
-                updates["wall_well_width"] = self.WALL_WELL_WIDTH
-                updates["wall_well_depth"] = self.WELL_DEPTH
-            if self.heat_reservoir_enabled:
-                updates["heat_reservoir_temperature"] = self.RESERVOIR_TEMPERATURE
             if settings.piston is not None:
                 updates["piston"] = replace(settings.piston, mode=self.piston_mode)
             if updates:
@@ -349,8 +355,8 @@ class EnergyWell3DScene:
         self._reset_simulation(self.mode)
 
     def _toggle_wall_well(self) -> None:
-        if self.mode == "custom" and self.custom_settings.boundary_mode == "periodic":
-            self.last_event = "Wall wells require nonperiodic boundaries"
+        if self.mode == "custom":
+            self.last_event = "Set wall-well options in the desktop settings"
             return
         self.wall_well_enabled = not self.wall_well_enabled
         if not self.wall_well_enabled:
@@ -358,8 +364,8 @@ class EnergyWell3DScene:
         self._reset_simulation(self.mode)
 
     def _toggle_heat_reservoir(self) -> None:
-        if self.mode == "custom" and self.custom_settings.boundary_mode == "periodic":
-            self.last_event = "A heat reservoir requires nonperiodic boundaries"
+        if self.mode == "custom":
+            self.last_event = "Set heat-reservoir options in the desktop settings"
             return
         self.heat_reservoir_enabled = not self.heat_reservoir_enabled
         if self.heat_reservoir_enabled:

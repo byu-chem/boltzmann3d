@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -39,9 +40,11 @@ from PySide6.QtWidgets import (
 from ..panda3d.app import BoltzmannApp
 from ..physics import (
     ParticleTypeSettings,
+    PistonMode,
     PistonSettings,
     ReactionRule,
     SimulationSettings,
+    ThermostatSettings,
 )
 
 
@@ -254,7 +257,8 @@ class BoltzmannMainWindow(QMainWindow):
         self.reset_button.clicked.connect(self._reset_scene)
         self.apply_settings_button.clicked.connect(self._apply_custom_settings)
         self.dimension_combo.currentTextChanged.connect(self._update_settings_fields)
-        self.arena_spins[0].valueChanged.connect(self._update_settings_fields)
+        for spin in self.arena_spins:
+            spin.valueChanged.connect(self._update_settings_fields)
 
         self._refresh_scenarios()
         self._update_settings_fields()
@@ -315,7 +319,12 @@ class BoltzmannMainWindow(QMainWindow):
         graph_layout.addWidget(self.plot_combo)
         graph_layout.addWidget(self.speed_plot)
         graph_layout.addWidget(self.particle_count_label)
-        graph_layout.addWidget(self.settings_group)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setMinimumHeight(220)
+        settings_scroll.setMaximumHeight(360)
+        settings_scroll.setWidget(self.settings_group)
+        graph_layout.addWidget(settings_scroll, 1)
         graph_layout.addWidget(self.apply_settings_button)
         graph_layout.addStretch(1)
         splitter.addWidget(sidebar)
@@ -370,6 +379,7 @@ class BoltzmannMainWindow(QMainWindow):
     def _build_settings_group(self) -> QGroupBox:
         group = QGroupBox("Simulation settings")
         form = QFormLayout(group)
+        self.settings_form = form
         self.arena_labels = tuple(QLabel(label) for label in ("Arena X (nm)", "Arena Y (nm)", "Arena Z (nm)"))
         for label, spin in zip(self.arena_labels, self.arena_spins):
             form.addRow(label, spin)
@@ -403,6 +413,50 @@ class BoltzmannMainWindow(QMainWindow):
         self.pair_well_depth_spin.setDecimals(2)
         self.pair_well_depth_spin.setSingleStep(0.5)
         self.pair_well_depth_spin.setValue(2.0)
+        self.wall_well_enabled_check = QCheckBox("Enable attractive wall well")
+        self.wall_well_width_spin = QDoubleSpinBox()
+        self.wall_well_width_spin.setRange(0.1, 1000.0)
+        self.wall_well_width_spin.setDecimals(1)
+        self.wall_well_width_spin.setSingleStep(0.5)
+        self.wall_well_width_spin.setValue(2.0)
+        self.wall_well_depth_spin = QDoubleSpinBox()
+        self.wall_well_depth_spin.setRange(0.0, 1000.0)
+        self.wall_well_depth_spin.setDecimals(6)
+        self.wall_well_depth_spin.setSingleStep(0.0001)
+        self.wall_well_depth_spin.setValue(0.0001)
+        self.reservoir_enabled_check = QCheckBox("Enable heat reservoir")
+        self.reservoir_temperature_spin = QDoubleSpinBox()
+        self.reservoir_temperature_spin.setRange(0.0, 10000.0)
+        self.reservoir_temperature_spin.setDecimals(1)
+        self.reservoir_temperature_spin.setSingleStep(10.0)
+        self.reservoir_temperature_spin.setValue(300.0)
+        self.piston_enabled_check = QCheckBox("Enable movable piston")
+        self.piston_enabled_check.setChecked(True)
+        self.piston_current_level_spin = QDoubleSpinBox()
+        self.piston_current_level_spin.setRange(0.0, 100.0)
+        self.piston_current_level_spin.setDecimals(1)
+        self.piston_current_level_spin.setSingleStep(5.0)
+        self.piston_target_level_spin = QDoubleSpinBox()
+        self.piston_target_level_spin.setRange(0.0, 100.0)
+        self.piston_target_level_spin.setDecimals(1)
+        self.piston_target_level_spin.setSingleStep(5.0)
+        self.piston_speed_spin = QDoubleSpinBox()
+        self.piston_speed_spin.setRange(0.1, 1000.0)
+        self.piston_speed_spin.setDecimals(1)
+        self.piston_speed_spin.setSingleStep(1.0)
+        self.piston_speed_spin.setValue(8.0)
+        self.piston_mode_combo = QComboBox()
+        self.piston_mode_combo.addItem("Adiabatic", PistonMode.ADIABATIC)
+        self.piston_mode_combo.addItem("Isothermal", PistonMode.ISOTHERMAL)
+        self.piston_mode_combo.setToolTip(
+            "Isothermal mode enables the thermostat during piston motion."
+        )
+        self.thermostat_enabled_check = QCheckBox("Enable wall thermostat")
+        self.thermostat_damp_spin = QDoubleSpinBox()
+        self.thermostat_damp_spin.setRange(0.0, 1.0)
+        self.thermostat_damp_spin.setDecimals(2)
+        self.thermostat_damp_spin.setSingleStep(0.05)
+        self.thermostat_damp_spin.setValue(0.1)
         self.reaction_enabled_check = QCheckBox("Enable reversible red ↔ blue reaction")
         self.forward_activation_spin = QDoubleSpinBox()
         self.forward_activation_spin.setRange(0.0, 1000.0)
@@ -429,7 +483,15 @@ class BoltzmannMainWindow(QMainWindow):
         self.hole_open_check.setChecked(True)
         self.boundary_combo.currentIndexChanged.connect(self._update_boundary_fields)
         self.boundary_combo.currentIndexChanged.connect(self._update_pair_well_fields)
+        self.boundary_combo.currentIndexChanged.connect(self._update_wall_well_fields)
+        self.boundary_combo.currentIndexChanged.connect(self._update_piston_fields)
+        self.dimension_combo.currentTextChanged.connect(self._update_wall_well_fields)
         self.pair_well_enabled_check.toggled.connect(self._update_pair_well_fields)
+        self.wall_well_enabled_check.toggled.connect(self._update_wall_well_fields)
+        self.reservoir_enabled_check.toggled.connect(self._update_wall_well_fields)
+        self.piston_enabled_check.toggled.connect(self._update_piston_fields)
+        self.piston_mode_combo.currentIndexChanged.connect(self._update_piston_fields)
+        self.thermostat_enabled_check.toggled.connect(self._update_piston_fields)
         self.reaction_enabled_check.toggled.connect(self._update_reaction_fields)
         self.red_count_spin.valueChanged.connect(self._update_reaction_fields)
         self.blue_count_spin.valueChanged.connect(self._update_reaction_fields)
@@ -438,6 +500,18 @@ class BoltzmannMainWindow(QMainWindow):
         form.addRow(self.pair_well_enabled_check)
         form.addRow("Pair-well range multiplier", self.pair_well_range_spin)
         form.addRow("Pair-well depth", self.pair_well_depth_spin)
+        form.addRow(self.wall_well_enabled_check)
+        form.addRow("Wall-well width (nm)", self.wall_well_width_spin)
+        form.addRow("Wall-well depth (kJ/mol)", self.wall_well_depth_spin)
+        form.addRow(self.reservoir_enabled_check)
+        form.addRow("Reservoir temperature (K)", self.reservoir_temperature_spin)
+        form.addRow(self.piston_enabled_check)
+        form.addRow("Piston current level (%)", self.piston_current_level_spin)
+        form.addRow("Piston target level (%)", self.piston_target_level_spin)
+        form.addRow("Piston speed (nm/s)", self.piston_speed_spin)
+        form.addRow("Piston mode", self.piston_mode_combo)
+        form.addRow(self.thermostat_enabled_check)
+        form.addRow("Thermostat damping factor", self.thermostat_damp_spin)
         form.addRow(self.reaction_enabled_check)
         form.addRow("Forward activation (kJ/mol)", self.forward_activation_spin)
         form.addRow("Reverse activation (kJ/mol)", self.reverse_activation_spin)
@@ -447,6 +521,8 @@ class BoltzmannMainWindow(QMainWindow):
         form.addRow(self.hole_open_check)
         self._update_boundary_fields()
         self._update_pair_well_fields()
+        self._update_wall_well_fields()
+        self._update_piston_fields()
         self._update_reaction_fields()
         return group
 
@@ -546,6 +622,23 @@ class BoltzmannMainWindow(QMainWindow):
                 if self.reaction_enabled_check.isChecked()
                 else ()
             ),
+            wall_well_width=(
+                self.wall_well_width_spin.value()
+                if self._wall_well_supported() and self.wall_well_enabled_check.isChecked()
+                else None
+            ),
+            wall_well_depth=(
+                self.wall_well_depth_spin.value()
+                if self._wall_well_supported() and self.wall_well_enabled_check.isChecked()
+                else None
+            ),
+            heat_reservoir_temperature=(
+                self.reservoir_temperature_spin.value()
+                if self._wall_well_supported()
+                and self.wall_well_enabled_check.isChecked()
+                and self.reservoir_enabled_check.isChecked()
+                else None
+            ),
             divider_half_width=self.divider_width_spin.value(),
             hole_diameter=(
                 self.hole_diameter_spin.value()
@@ -554,9 +647,26 @@ class BoltzmannMainWindow(QMainWindow):
             ),
             hole_open=self.hole_open_check.isChecked(),
             piston=(
-                PistonSettings(speed=8.0)
+                PistonSettings(
+                    current_level=self.piston_current_level_spin.value() / 100.0,
+                    target_level=self.piston_target_level_spin.value() / 100.0,
+                    speed=self.piston_speed_spin.value(),
+                    mode=self.piston_mode_combo.currentData(),
+                )
                 if self.boundary_combo.currentData() == "reflecting"
+                and self.piston_enabled_check.isChecked()
                 else None
+            ),
+            thermostat=ThermostatSettings(
+                enabled=(
+                    self.thermostat_enabled_check.isChecked()
+                    or (
+                        self.boundary_combo.currentData() == "reflecting"
+                        and self.piston_enabled_check.isChecked()
+                        and self.piston_mode_combo.currentData() is PistonMode.ISOTHERMAL
+                    )
+                ),
+                damp_factor=self.thermostat_damp_spin.value(),
             ),
         )
 
@@ -584,6 +694,8 @@ class BoltzmannMainWindow(QMainWindow):
             max_count = 500
         self.red_count_spin.setMaximum(max_count)
         self.blue_count_spin.setMaximum(max_count)
+        if dimension >= 2:
+            self.wall_well_width_spin.setMaximum(self.arena_spins[1].value())
         for axis, (label, spin) in enumerate(zip(self.arena_labels, self.arena_spins)):
             visible = axis < dimension
             label.setVisible(visible)
@@ -593,10 +705,10 @@ class BoltzmannMainWindow(QMainWindow):
         divided = self.boundary_combo.currentData() == "divided"
         supports_hole = _DIMENSIONS[self.dimension_combo.currentText()] >= 2
         hole_enabled = divided and supports_hole and self.hole_enabled_check.isChecked()
-        self.divider_width_spin.setVisible(divided)
-        self.hole_enabled_check.setVisible(divided and supports_hole)
-        self.hole_diameter_spin.setVisible(hole_enabled)
-        self.hole_open_check.setVisible(hole_enabled)
+        self._set_settings_field_visible(self.divider_width_spin, divided)
+        self._set_settings_field_visible(self.hole_enabled_check, divided and supports_hole)
+        self._set_settings_field_visible(self.hole_diameter_spin, hole_enabled)
+        self._set_settings_field_visible(self.hole_open_check, hole_enabled)
 
     def _update_pair_well_fields(self, *_args) -> None:
         periodic = self.boundary_combo.currentData() == "periodic"
@@ -604,8 +716,8 @@ class BoltzmannMainWindow(QMainWindow):
             self.pair_well_enabled_check.setChecked(False)
         enabled = self.pair_well_enabled_check.isChecked() and not periodic
         self.pair_well_enabled_check.setEnabled(not periodic)
-        self.pair_well_range_spin.setVisible(enabled)
-        self.pair_well_depth_spin.setVisible(enabled)
+        self._set_settings_field_visible(self.pair_well_range_spin, enabled)
+        self._set_settings_field_visible(self.pair_well_depth_spin, enabled)
 
     def _update_reaction_fields(self, *_args) -> None:
         has_both_species = self.red_count_spin.value() > 0 and self.blue_count_spin.value() > 0
@@ -613,8 +725,68 @@ class BoltzmannMainWindow(QMainWindow):
             self.reaction_enabled_check.setChecked(False)
         self.reaction_enabled_check.setEnabled(has_both_species)
         enabled = has_both_species and self.reaction_enabled_check.isChecked()
-        self.forward_activation_spin.setVisible(enabled)
-        self.reverse_activation_spin.setVisible(enabled)
+        self._set_settings_field_visible(self.forward_activation_spin, enabled)
+        self._set_settings_field_visible(self.reverse_activation_spin, enabled)
+
+    def _wall_well_supported(self) -> bool:
+        return (
+            _DIMENSIONS[self.dimension_combo.currentText()] >= 2
+            and self.boundary_combo.currentData() != "periodic"
+        )
+
+    def _update_wall_well_fields(self, *_args) -> None:
+        supported = self._wall_well_supported()
+        if not supported:
+            if self.wall_well_enabled_check.isChecked():
+                self.wall_well_enabled_check.setChecked(False)
+            if self.reservoir_enabled_check.isChecked():
+                self.reservoir_enabled_check.setChecked(False)
+        wall_enabled = supported and self.wall_well_enabled_check.isChecked()
+        if not wall_enabled and self.reservoir_enabled_check.isChecked():
+            self.reservoir_enabled_check.setChecked(False)
+        reservoir_enabled = wall_enabled and self.reservoir_enabled_check.isChecked()
+        self.wall_well_enabled_check.setEnabled(supported)
+        self._set_settings_field_visible(self.wall_well_enabled_check, True)
+        self._set_settings_field_visible(self.wall_well_width_spin, wall_enabled)
+        self._set_settings_field_visible(self.wall_well_depth_spin, wall_enabled)
+        self._set_settings_field_visible(self.reservoir_enabled_check, True)
+        self.reservoir_enabled_check.setEnabled(wall_enabled)
+        self._set_settings_field_visible(self.reservoir_temperature_spin, reservoir_enabled)
+
+    def _update_piston_fields(self, *_args) -> None:
+        reflecting = self.boundary_combo.currentData() == "reflecting"
+        if not reflecting and self.piston_enabled_check.isChecked():
+            self.piston_enabled_check.setChecked(False)
+        piston_enabled = reflecting and self.piston_enabled_check.isChecked()
+        thermostat_supported = self.boundary_combo.currentData() != "periodic"
+        if not thermostat_supported and self.thermostat_enabled_check.isChecked():
+            self.thermostat_enabled_check.setChecked(False)
+        thermostat_active = (
+            thermostat_supported
+            and (
+                self.thermostat_enabled_check.isChecked()
+                or (
+                    piston_enabled
+                    and self.piston_mode_combo.currentData() is PistonMode.ISOTHERMAL
+                )
+            )
+        )
+        self.piston_enabled_check.setEnabled(reflecting)
+        for control in (
+            self.piston_current_level_spin,
+            self.piston_target_level_spin,
+            self.piston_speed_spin,
+            self.piston_mode_combo,
+        ):
+            self._set_settings_field_visible(control, piston_enabled)
+        self.thermostat_enabled_check.setEnabled(thermostat_supported)
+        self._set_settings_field_visible(self.thermostat_damp_spin, thermostat_active)
+
+    def _set_settings_field_visible(self, widget: QWidget, visible: bool) -> None:
+        widget.setVisible(visible)
+        label = self.settings_form.labelForField(widget)
+        if label is not None:
+            label.setVisible(visible)
 
     def _update_rulers(self) -> None:
         dimension = _DIMENSIONS[self.dimension_combo.currentText()]
