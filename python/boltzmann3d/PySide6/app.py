@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import os
 import sys
+from array import array
+from collections.abc import Callable
 
 # Panda3D's Linux GLX window uses X11.  If Qt chooses Wayland while an
 # XWayland display is available, QWidget.winId() is a Wayland handle rather
@@ -39,12 +41,15 @@ from PySide6.QtWidgets import (
 
 from ..panda3d.app import BoltzmannApp
 from ..physics import (
+    ATOMIC_MASS_UNIT_KILOGRAMS,
     ParticleTypeSettings,
     PistonMode,
     PistonSettings,
     ReactionRule,
     SimulationSettings,
     ThermostatSettings,
+    calculate_simulation_statistics,
+    maxwell_boltzmann_speed_probability_density,
 )
 
 
@@ -123,6 +128,9 @@ class SpeedPlot(FigureCanvasQTAgg):
             edgecolor="white",
             linewidth=0.5,
         )
+        (self._prediction_line,) = self.axes.plot(
+            [], [], color="#2457a7", linewidth=1.6, label="Ideal-gas prediction"
+        )
         self._empty_label = self.axes.text(
             0.5,
             0.5,
@@ -136,28 +144,78 @@ class SpeedPlot(FigureCanvasQTAgg):
         self._last_label: str | None = None
         self.draw_idle()
 
-    def update_values(self, values: list[float], label: str) -> None:
-        value_snapshot = tuple(values)
-        if value_snapshot == self._last_values and label == self._last_label:
+    def update_values(
+        self,
+        values: list[float],
+        label: str,
+        prediction_density: Callable[[np.ndarray], np.ndarray] | None = None,
+        weights: list[float] | None = None,
+        y_label: str = "Particles",
+        empty_message: str = "No particles",
+    ) -> None:
+        cacheable = weights is None
+        value_snapshot = tuple(values) if cacheable else values
+        weight_snapshot = None if weights is None else weights
+        if (
+            cacheable
+            and value_snapshot == self._last_values
+            and label == self._last_label
+            and prediction_density is None
+            and len(self._prediction_line.get_xdata()) == 0
+        ):
             return
 
-        self._last_values = value_snapshot
+        self._last_values = value_snapshot if cacheable else None
         self._last_label = label
         self.axes.set_xlabel(label)
-        if value_snapshot:
-            counts, edges = np.histogram(value_snapshot, bins=self.BIN_COUNT)
+        self.axes.set_ylabel(y_label)
+        if len(value_snapshot):
+            counts, edges = np.histogram(
+                value_snapshot,
+                bins=self.BIN_COUNT,
+                weights=weight_snapshot,
+            )
             for bar, left, right, count in zip(self._bars, edges[:-1], edges[1:], counts):
                 bar.set_x(left)
                 bar.set_width(right - left)
-                bar.set_height(int(count))
+                bar.set_height(float(count))
+            if prediction_density is not None:
+                bin_centers = (edges[:-1] + edges[1:]) / 2.0
+                sample_weight = (
+                    float(sum(weight_snapshot))
+                    if weight_snapshot is not None
+                    else len(value_snapshot)
+                )
+                predicted_counts = (
+                    prediction_density(bin_centers)
+                    * sample_weight
+                    * (edges[1] - edges[0])
+                )
+                self._prediction_line.set_data(bin_centers, predicted_counts)
+                self.axes.legend(loc="upper right", fontsize="small")
+            else:
+                self._prediction_line.set_data([], [])
+                legend = self.axes.get_legend()
+                if legend is not None:
+                    legend.remove()
             self.axes.set_xlim(float(edges[0]), float(edges[-1]))
-            self.axes.set_ylim(0, max(1, int(counts.max())) * 1.1)
+            predicted_peak = (
+                float(self._prediction_line.get_ydata().max())
+                if len(self._prediction_line.get_ydata())
+                else 0.0
+            )
+            self.axes.set_ylim(0, max(1.0, float(counts.max()), predicted_peak) * 1.1)
             self._empty_label.set_visible(False)
         else:
             for bar in self._bars:
                 bar.set_height(0)
+            self._prediction_line.set_data([], [])
+            legend = self.axes.get_legend()
+            if legend is not None:
+                legend.remove()
             self.axes.set_xlim(0, 1)
             self.axes.set_ylim(0, 1)
+            self._empty_label.set_text(empty_message)
             self._empty_label.set_visible(True)
         self.draw_idle()
 
@@ -224,6 +282,12 @@ class BoltzmannMainWindow(QMainWindow):
         self.particle_combo.addItems(("All particles", "Red", "Blue"))
         self.plot_combo = QComboBox()
         self.plot_combo.addItems(("Instantaneous speed", "X velocity", "Y velocity", "Z velocity"))
+        self.distribution_mode_combo = QComboBox()
+        self.distribution_mode_combo.addItems(("Instantaneous", "Cumulative (sampled)"))
+        self._cumulative_simulation = None
+        self._cumulative_last_time: float | None = None
+        self._cumulative_values: dict[tuple[str, str], array] = {}
+        self._cumulative_weights: dict[tuple[str, str], array] = {}
         self.dimension_combo = QComboBox()
         self.dimension_combo.addItems(_DIMENSIONS)
         self.dimension_combo.setCurrentText("2D")
@@ -245,6 +309,9 @@ class BoltzmannMainWindow(QMainWindow):
         self.initial_speed_spin.setValue(8.0)
         self.settings_group = self._build_settings_group()
         self.particle_count_label = QLabel("Particles: 0")
+        self.temperature_label = QLabel("Temperature: —")
+        self.pressure_label = QLabel("Predicted pressure: —")
+        self.collision_rate_label = QLabel("Predicted collision rate: —")
         self.time_label = QLabel("t = 0.000")
 
         self._build_menus()
@@ -253,6 +320,7 @@ class BoltzmannMainWindow(QMainWindow):
         self.scenario_combo.currentTextChanged.connect(self._change_scenario)
         self.particle_combo.currentTextChanged.connect(self._refresh_readouts)
         self.plot_combo.currentTextChanged.connect(self._refresh_readouts)
+        self.distribution_mode_combo.currentTextChanged.connect(self._refresh_readouts)
         self.pause_button.clicked.connect(self._toggle_pause)
         self.reset_button.clicked.connect(self._reset_scene)
         self.apply_settings_button.clicked.connect(self._apply_custom_settings)
@@ -317,8 +385,13 @@ class BoltzmannMainWindow(QMainWindow):
         graph_layout.addWidget(self.particle_combo)
         graph_layout.addWidget(QLabel("Plot:"))
         graph_layout.addWidget(self.plot_combo)
+        graph_layout.addWidget(QLabel("Distribution:"))
+        graph_layout.addWidget(self.distribution_mode_combo)
         graph_layout.addWidget(self.speed_plot)
         graph_layout.addWidget(self.particle_count_label)
+        graph_layout.addWidget(self.temperature_label)
+        graph_layout.addWidget(self.pressure_label)
+        graph_layout.addWidget(self.collision_rate_label)
         settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setMinimumHeight(220)
@@ -811,6 +884,41 @@ class BoltzmannMainWindow(QMainWindow):
         if panda is not None and panda.scene is not None:
             self._set_paused(not panda.scene.paused)
 
+    def _record_cumulative_distributions(self, simulation) -> None:
+        if (
+            simulation is not self._cumulative_simulation
+            or (
+                self._cumulative_last_time is not None
+                and simulation.current_time < self._cumulative_last_time
+            )
+        ):
+            self._cumulative_simulation = simulation
+            self._cumulative_last_time = simulation.current_time
+            self._cumulative_values.clear()
+            self._cumulative_weights.clear()
+            return
+
+        previous_time = self._cumulative_last_time
+        self._cumulative_last_time = simulation.current_time
+        if previous_time is None:
+            return
+        elapsed = simulation.current_time - previous_time
+        if elapsed <= 0.0:
+            return
+
+        for particle in simulation.particles:
+            speed = math.sqrt(sum(component * component for component in particle.velocity))
+            samples = [("Instantaneous speed", speed)]
+            samples.extend(
+                (f"{axis_name} velocity", particle.velocity[axis])
+                for axis, axis_name in enumerate(("X", "Y", "Z"))
+                if len(particle.velocity) > axis
+            )
+            for plot_name, value in samples:
+                key = (particle.species, plot_name)
+                self._cumulative_values.setdefault(key, array("d")).append(value)
+                self._cumulative_weights.setdefault(key, array("d")).append(elapsed)
+
     def _reset_scene(self) -> None:
         self._apply_scenario()
 
@@ -819,19 +927,50 @@ class BoltzmannMainWindow(QMainWindow):
         if panda is None or panda.scene is None:
             return
         simulation = panda.scene.simulation
+        self._record_cumulative_distributions(simulation)
         selected_species = self.particle_combo.currentText().lower()
         particles = [
             particle
             for particle in simulation.particles
             if selected_species == "all particles" or particle.species == selected_species
         ]
+        statistics = calculate_simulation_statistics(simulation)
         plot = self.plot_combo.currentText()
+        cumulative_mode = (
+            self.distribution_mode_combo.currentText() == "Cumulative (sampled)"
+        )
+        prediction_density = None
         if plot == "Instantaneous speed":
             values = [
                 math.sqrt(sum(component * component for component in particle.velocity))
                 for particle in particles
             ]
             axis_label = "Speed"
+            if not cumulative_mode and particles and statistics.temperature_kelvin > 0.0:
+                dimension = len(simulation.arena_sizes)
+                type_counts: dict[float, int] = {}
+                for particle in particles:
+                    type_counts[particle.mass] = type_counts.get(particle.mass, 0) + 1
+
+                def prediction_density(speeds: np.ndarray) -> np.ndarray:
+                    density = np.zeros_like(speeds, dtype=float)
+                    for mass_amu, count in type_counts.items():
+                        mass_kg = mass_amu * ATOMIC_MASS_UNIT_KILOGRAMS
+                        type_density = np.fromiter(
+                            (
+                                maxwell_boltzmann_speed_probability_density(
+                                    float(speed),
+                                    mass_kg,
+                                    statistics.temperature_kelvin,
+                                    dimension,
+                                )
+                                for speed in speeds
+                            ),
+                            dtype=float,
+                            count=len(speeds),
+                        )
+                        density += (count / len(particles)) * type_density
+                    return density
         else:
             axis = {"X velocity": 0, "Y velocity": 1, "Z velocity": 2}[plot]
             values = [
@@ -840,10 +979,58 @@ class BoltzmannMainWindow(QMainWindow):
                 if len(particle.velocity) > axis
             ]
             axis_label = plot
-        self.speed_plot.update_values(values, axis_label)
+        sample_weights = None
+        empty_message = "No particles"
+        y_label = "Particles"
+        if cumulative_mode:
+            selected_histories = [
+                (history_key, history_values)
+                for history_key, history_values in self._cumulative_values.items()
+                if history_key[1] == plot
+                and (selected_species == "all particles" or history_key[0] == selected_species)
+            ]
+            values = [
+                value
+                for _, history in selected_histories
+                for value in history
+            ]
+            sample_weights = [
+                weight
+                for history_key, _ in selected_histories
+                for weight in self._cumulative_weights[history_key]
+            ]
+            prediction_density = None
+            y_label = "Particle-time"
+            empty_message = "No cumulative samples yet"
+        self.speed_plot.update_values(
+            values,
+            axis_label,
+            prediction_density,
+            sample_weights,
+            y_label,
+            empty_message,
+        )
         particle_count_text = f"Particles: {len(particles)}"
         if self.particle_count_label.text() != particle_count_text:
             self.particle_count_label.setText(particle_count_text)
+        statistics_readouts = (
+            (
+                self.temperature_label,
+                f"Temperature: {statistics.temperature_kelvin:.3g} K",
+            ),
+            (
+                self.pressure_label,
+                f"Predicted pressure: {statistics.predicted_pressure:.3g} Pa",
+            ),
+            (
+                self.collision_rate_label,
+                "Predicted collision rate: "
+                f"{statistics.average_collision_rate_per_particle:.3g} s⁻¹",
+            ),
+        )
+        for label, text in statistics_readouts:
+            if label.text() != text:
+                label.setText(text)
         time_text = f"t = {simulation.current_time:.3f}"
         if self.time_label.text() != time_text:
             self.time_label.setText(time_text)

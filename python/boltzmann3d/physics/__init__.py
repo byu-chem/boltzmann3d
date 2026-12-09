@@ -11,6 +11,7 @@ from .settings import (
     ThermostatSettings,
 )
 from .statistics import (
+    ATOMIC_MASS_UNIT_KILOGRAMS,
     ParticleTypeStatistics,
     SimulationStatistics,
     calculate_simulation_statistics,
@@ -25,6 +26,7 @@ from .thermodynamics import (
     finite_system_corrected_rms_speed_meters_per_second,
     finite_system_corrected_velocity_width_meters_per_second,
     kinetic_energy_width_joules,
+    maxwell_boltzmann_speed_probability_density,
     rms_speed_meters_per_second,
     real_gas_correction_factor,
     real_gas_b2,
@@ -52,6 +54,7 @@ __all__ = [
     "ParticleTypeStatistics",
     "SimulationStatistics",
     "calculate_simulation_statistics",
+    "ATOMIC_MASS_UNIT_KILOGRAMS",
     "BOLTZMANN_CONSTANT_JOULES_PER_KELVIN",
     "average_speed_meters_per_second",
     "average_kinetic_energy_joules",
@@ -61,6 +64,7 @@ __all__ = [
     "finite_system_corrected_rms_speed_meters_per_second",
     "finite_system_corrected_velocity_width_meters_per_second",
     "kinetic_energy_width_joules",
+    "maxwell_boltzmann_speed_probability_density",
     "rms_speed_meters_per_second",
     "real_gas_correction_factor",
     "real_gas_b2",

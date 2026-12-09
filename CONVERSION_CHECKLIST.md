@@ -67,7 +67,7 @@ This checklist tracks feature parity between the Java application and the Python
 - [x] Generate configurable initial particle positions and velocities for realistic multi-particle simulations with reproducible random seeds and overlap avoidance (`SimulationSettings.build_simulation`).
 - [x] Add a Python simulation-settings model for particle types/counts, arena dimensions and mode, wells, reactions, piston, and thermostat options (`physics/settings.py`).
 - [ ] Decide whether Python must load and save Java `.set` files; implement that compatibility if it remains a requirement.
-- [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, a Matplotlib speed histogram, and custom-run controls for arena dimensions, red/blue particle counts, mass/radius, initial speed, pair/wall-well settings, reservoir temperature, reversible reaction activation energies, boundary mode, divider thickness, divider-hole settings, piston motion/mode, and thermostat damping; broader physics settings and readouts remain.
+- [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, a Matplotlib speed histogram with an ideal-gas prediction curve, temperature/pressure/collision-rate readouts, and custom-run controls for arena dimensions, red/blue particle counts, mass/radius, initial speed, pair/wall-well settings, reservoir temperature, reversible reaction activation energies, boundary mode, divider thickness, divider-hole settings, piston motion/mode, and thermostat damping; broader physics settings and plots remain.
 - [x] Embed the existing Panda3D prototype in the PySide6 desktop window.
 - [ ] Replace the hard-coded two-particle demos with configurable simulations. The desktop now has a custom settings mode for arena dimensions, red/blue populations, mass/radius, initial speed, pair/wall wells, heat reservoir, reversible reactions, boundary settings, piston motion/mode, and thermostat damping; the existing two-particle scenarios remain as presets.
 - [ ] Add stepping and simulation-speed controls. Dimension, pause/resume, and reset controls are available in the initial interface.
@@ -76,8 +76,10 @@ This checklist tracks feature parity between the Java application and the Python
 
 - [ ] Port Java statistics used by the application, such as temperature, pressure, speed distributions, and radial-distribution data where enabled.
 - [x] Connect temperature, collision-rate, and pressure predictions to a simulation-level Python statistics API.
-- [ ] Connect simulation statistics to desktop readouts.
-- [ ] Recreate the Java plots and readouts in the Python desktop interface.
+- [x] Connect temperature, predicted pressure, and average predicted collision rate to desktop readouts.
+- [ ] Recreate the remaining Java plots and readouts in the Python desktop interface.
+  - [x] Overlay the ideal-gas speed-distribution prediction on the instantaneous-speed histogram.
+  - [x] Add instantaneous and sampled-cumulative distribution modes, weighted by elapsed simulation time between desktop readouts and reset with the scene.
 - [ ] Port supported project presets and save/load behavior.
 - [ ] Document installation, launch, settings, and controls for Python users.
 - [ ] Package the Python desktop application for the target operating systems.

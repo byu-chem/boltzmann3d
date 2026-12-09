@@ -458,6 +458,51 @@ def rms_speed_meters_per_second(
     )
 
 
+def maxwell_boltzmann_speed_probability_density(
+    speed_meters_per_second: float,
+    mass_kg: float,
+    temperature_kelvin: float,
+    dimension: int,
+) -> float:
+    """Return the ideal-gas speed probability density for 1D, 2D, or 3D."""
+    if speed_meters_per_second < 0.0 or temperature_kelvin <= 0.0 or mass_kg <= 0.0:
+        return 0.0
+    exponent = -(
+        mass_kg * speed_meters_per_second**2
+    ) / (2.0 * BOLTZMANN_CONSTANT_JOULES_PER_KELVIN * temperature_kelvin)
+    if dimension == 1:
+        # Speed is the magnitude of a signed 1D velocity, so fold both sides.
+        return 2.0 * sqrt(
+            mass_kg
+            / (2.0 * pi * BOLTZMANN_CONSTANT_JOULES_PER_KELVIN * temperature_kelvin)
+        ) * exp(exponent)
+    if dimension == 2:
+        return (
+            mass_kg
+            * speed_meters_per_second
+            / (BOLTZMANN_CONSTANT_JOULES_PER_KELVIN * temperature_kelvin)
+            * exp(exponent)
+        )
+    if dimension == 3:
+        return (
+            4.0
+            * pi
+            * (
+                mass_kg
+                / (
+                    2.0
+                    * pi
+                    * BOLTZMANN_CONSTANT_JOULES_PER_KELVIN
+                    * temperature_kelvin
+                )
+            )
+            ** 1.5
+            * speed_meters_per_second**2
+            * exp(exponent)
+        )
+    raise ValueError("Maxwell-Boltzmann speed density requires 1D, 2D, or 3D")
+
+
 def finite_system_corrected_rms_speed_meters_per_second(
     temperature_kelvin: float,
     mass_kg: float,
