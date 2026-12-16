@@ -77,8 +77,12 @@ This checklist tracks feature parity between the Java application and the Python
 - [ ] Port Java statistics used by the application, such as temperature, pressure, speed distributions, and radial-distribution data where enabled.
   - [x] Measure cumulative wall pressure from x-wall collision impulses in nonperiodic arenas, with Java's effective wall area and dimension-specific N, N/m, or Pa units.
   - [x] Measure periodic virial pressure from initial kinetic energy and particle-collision virials, with dimension-specific N, N/m, or Pa units; show measured pressure beside the prediction.
+  - [x] Measure cumulative particle-collision rate per particle and display it beside the predicted rate.
+  - [x] Add a Python radial-distribution plot with finite-box geometry normalization and periodic minimum-image distances. Java's `RadialDistribution` is currently an unimplemented, disabled stub.
+  - [x] Add instantaneous and elapsed-time-sampled per-particle kinetic-energy distributions, with Java's ideal-gas prediction curve.
 - [x] Connect temperature, collision-rate, and pressure predictions to a simulation-level Python statistics API.
 - [x] Connect temperature, predicted pressure, and average predicted collision rate to desktop readouts.
+- [x] Track each particle's elapsed time since its last pair collision; show the mean and add an instantaneous/cumulative-sampled time-since-collision histogram with an exponential collision-rate prediction curve.
 - [x] Show measured average speed and RMS speed for the selected particles.
   - [x] Switch those readouts between current values and elapsed-time-weighted cumulative values with the distribution mode.
 - [ ] Recreate the remaining Java plots and readouts in the Python desktop interface.

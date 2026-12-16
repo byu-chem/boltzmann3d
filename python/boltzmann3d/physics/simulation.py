@@ -189,7 +189,7 @@ class Simulation:
             if self.wall_well_width is not None and len(self.arena_sizes) not in (2, 3):
                 raise ValueError("Attractive wall wells require a 2D or 3D simulation")
             self.current_time = max(0.0, self.piston.time if self.piston else 0.0)
-            self._initialize_pressure_tracking()
+            self._initialize_measurement_tracking()
             if self.piston is not None and self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
             self._validate_piston(len(self.arena_sizes))
@@ -214,7 +214,7 @@ class Simulation:
             self.current_time = max(self.current_time, self.piston.time)
             if self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
-        self._initialize_pressure_tracking()
+        self._initialize_measurement_tracking()
         for particle in self.particles:
             if particle.time < self.current_time:
                 particle.move_to_time(self.current_time)
@@ -243,10 +243,14 @@ class Simulation:
                     self._validate_hole_particle(particle)
         self._initialize_interaction_well_states()
 
-    def _initialize_pressure_tracking(self) -> None:
-        self._wall_pressure_start_time = self.current_time
+    def _initialize_measurement_tracking(self) -> None:
+        self._measurement_start_time = self.current_time
         self._wall_pressure_impulse_per_area = 0.0
         self._virial_pressure_sum = 0.0
+        self._particle_collision_count = 0
+        self._last_particle_collision_times = [
+            self.current_time for _ in self.particles
+        ]
         self._initial_kinetic_energy_joules = sum(
             0.5
             * particle.mass
@@ -1089,6 +1093,9 @@ class Simulation:
                 event.image_offset,
                 reaction_rule=reaction_rule,
             )
+            self._particle_collision_count += 2
+            for particle_index in event.particle_indices:
+                self._last_particle_collision_times[particle_index] = event.time
             if self.boundary_mode == "periodic":
                 self._record_virial_collision(first, second, event.image_offset)
         elif event.kind in ("well_entry", "well_exit"):
@@ -1237,17 +1244,41 @@ class Simulation:
             dimension = len(self.arena_sizes)
             volume = math.prod(self.arena_sizes)
             denominator = dimension * volume
-            elapsed_time = self.current_time - self._wall_pressure_start_time
+            elapsed_time = self.current_time - self._measurement_start_time
             virial_rate = (
                 self._virial_pressure_sum / elapsed_time
                 if elapsed_time > 0.0
                 else 0.0
             )
             return (2.0 * self._initial_kinetic_energy_joules + virial_rate) / denominator
-        elapsed_time = self.current_time - self._wall_pressure_start_time
+        elapsed_time = self.current_time - self._measurement_start_time
         if elapsed_time <= 0.0:
             return 0.0
         return 0.5 * self._wall_pressure_impulse_per_area / elapsed_time
+
+    @property
+    def measured_collision_rate_per_particle(self) -> float:
+        """Return the cumulative pair-collision rate per particle in s⁻¹."""
+        elapsed_time = self.current_time - self._measurement_start_time
+        if elapsed_time <= 0.0 or not self.particles:
+            return 0.0
+        return self._particle_collision_count / len(self.particles) / elapsed_time
+
+    @property
+    def particle_times_since_collision(self) -> tuple[float, ...]:
+        """Return each particle's elapsed time since its last pair collision."""
+        return tuple(
+            max(0.0, self.current_time - collision_time)
+            for collision_time in self._last_particle_collision_times
+        )
+
+    @property
+    def average_time_since_particle_collision(self) -> float:
+        """Return the mean current collision age across all particles, in seconds."""
+        elapsed_times = self.particle_times_since_collision
+        if not elapsed_times:
+            return 0.0
+        return sum(elapsed_times) / len(elapsed_times)
 
     def _reaction_rule_for_pair(
         self, first_species: str, second_species: str

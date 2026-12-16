@@ -7,6 +7,7 @@ import os
 import sys
 from array import array
 from collections.abc import Callable
+from itertools import combinations
 
 # Panda3D's Linux GLX window uses X11.  If Qt chooses Wayland while an
 # XWayland display is available, QWidget.winId() is a Wayland handle rather
@@ -42,13 +43,16 @@ from PySide6.QtWidgets import (
 from ..panda3d.app import BoltzmannApp
 from ..physics import (
     ATOMIC_MASS_UNIT_KILOGRAMS,
+    BOLTZMANN_CONSTANT_JOULES_PER_KELVIN,
     ParticleTypeSettings,
     PistonMode,
     PistonSettings,
     ReactionRule,
     SimulationSettings,
     ThermostatSettings,
+    calculate_radial_distribution,
     calculate_simulation_statistics,
+    kinetic_energy_probability_density,
     maxwell_boltzmann_speed_probability_density,
 )
 
@@ -129,7 +133,7 @@ class SpeedPlot(FigureCanvasQTAgg):
             linewidth=0.5,
         )
         (self._prediction_line,) = self.axes.plot(
-            [], [], color="#2457a7", linewidth=1.6, label="Ideal-gas prediction"
+            [], [], color="#2457a7", linewidth=1.6, label="Predicted distribution"
         )
         self._empty_label = self.axes.text(
             0.5,
@@ -219,6 +223,41 @@ class SpeedPlot(FigureCanvasQTAgg):
             self._empty_label.set_visible(True)
         self.draw_idle()
 
+    def update_distribution(
+        self,
+        centers: tuple[float, ...],
+        values: tuple[float, ...],
+        maximum_radius: float,
+        *,
+        empty_message: str = "No particle pairs",
+    ) -> None:
+        """Display a pre-binned dimensionless distribution such as g(r)."""
+        self._last_values = None
+        self._last_label = "Radial distribution"
+        self.axes.set_xlabel("Pair separation r (m)")
+        self.axes.set_ylabel("g(r)")
+        self._prediction_line.set_data([], [])
+        legend = self.axes.get_legend()
+        if legend is not None:
+            legend.remove()
+        if centers and values and maximum_radius > 0.0:
+            width = maximum_radius / len(centers)
+            for bar, center, value in zip(self._bars, centers, values):
+                bar.set_x(center - width / 2.0)
+                bar.set_width(width)
+                bar.set_height(value)
+            self.axes.set_xlim(0.0, maximum_radius)
+            self.axes.set_ylim(0.0, max(1.0, max(values)) * 1.1)
+            self._empty_label.set_visible(False)
+        else:
+            for bar in self._bars:
+                bar.set_height(0.0)
+            self.axes.set_xlim(0.0, max(1.0, maximum_radius))
+            self.axes.set_ylim(0.0, 1.0)
+            self._empty_label.set_text(empty_message)
+            self._empty_label.set_visible(True)
+        self.draw_idle()
+
 
 class ArenaRuler(QWidget):
     """White nanometer scale beside the arena, like the Java view."""
@@ -281,13 +320,23 @@ class BoltzmannMainWindow(QMainWindow):
         self.particle_combo = QComboBox()
         self.particle_combo.addItems(("All particles", "Red", "Blue"))
         self.plot_combo = QComboBox()
-        self.plot_combo.addItems(("Instantaneous speed", "X velocity", "Y velocity", "Z velocity"))
+        self.plot_combo.addItems((
+            "Instantaneous speed",
+            "X velocity",
+            "Y velocity",
+            "Z velocity",
+            "Time since collision",
+            "Radial distribution",
+            "Kinetic energy",
+        ))
         self.distribution_mode_combo = QComboBox()
         self.distribution_mode_combo.addItems(("Instantaneous", "Cumulative (sampled)"))
         self._cumulative_simulation = None
         self._cumulative_last_time: float | None = None
         self._cumulative_values: dict[tuple[str, str], array] = {}
         self._cumulative_weights: dict[tuple[str, str], array] = {}
+        self._cumulative_pair_values: dict[str, array] = {}
+        self._cumulative_pair_weights: dict[str, array] = {}
         self.dimension_combo = QComboBox()
         self.dimension_combo.addItems(_DIMENSIONS)
         self.dimension_combo.setCurrentText("2D")
@@ -321,6 +370,8 @@ class BoltzmannMainWindow(QMainWindow):
         self.pressure_label = QLabel("Predicted pressure: —")
         self.measured_pressure_label = QLabel("Measured pressure: —")
         self.collision_rate_label = QLabel("Predicted collision rate: —")
+        self.measured_collision_rate_label = QLabel("Measured collision rate: —")
+        self.mean_collision_time_label = QLabel("Mean time since collision: —")
         self.time_label = QLabel("t = 0.000")
 
         self._build_menus()
@@ -406,6 +457,8 @@ class BoltzmannMainWindow(QMainWindow):
         graph_layout.addWidget(self.pressure_label)
         graph_layout.addWidget(self.measured_pressure_label)
         graph_layout.addWidget(self.collision_rate_label)
+        graph_layout.addWidget(self.measured_collision_rate_label)
+        graph_layout.addWidget(self.mean_collision_time_label)
         settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setMinimumHeight(220)
@@ -925,6 +978,8 @@ class BoltzmannMainWindow(QMainWindow):
             self._cumulative_last_time = simulation.current_time
             self._cumulative_values.clear()
             self._cumulative_weights.clear()
+            self._cumulative_pair_values.clear()
+            self._cumulative_pair_weights.clear()
             return
 
         previous_time = self._cumulative_last_time
@@ -935,18 +990,50 @@ class BoltzmannMainWindow(QMainWindow):
         if elapsed <= 0.0:
             return
 
-        for particle in simulation.particles:
+        times_since_collision = simulation.particle_times_since_collision
+        for particle_index, particle in enumerate(simulation.particles):
             speed = math.sqrt(sum(component * component for component in particle.velocity))
-            samples = [("Instantaneous speed", speed)]
+            kinetic_energy = (
+                0.5
+                * particle.mass
+                * ATOMIC_MASS_UNIT_KILOGRAMS
+                * speed
+                * speed
+            )
+            samples = [
+                ("Instantaneous speed", speed),
+                ("Kinetic energy", kinetic_energy),
+            ]
             samples.extend(
                 (f"{axis_name} velocity", particle.velocity[axis])
                 for axis, axis_name in enumerate(("X", "Y", "Z"))
                 if len(particle.velocity) > axis
             )
+            samples.append(
+                ("Time since collision", times_since_collision[particle_index])
+            )
             for plot_name, value in samples:
                 key = (particle.species, plot_name)
                 self._cumulative_values.setdefault(key, array("d")).append(value)
                 self._cumulative_weights.setdefault(key, array("d")).append(elapsed)
+        if (
+            self.plot_combo.currentText() == "Radial distribution"
+            and self.distribution_mode_combo.currentText() == "Cumulative (sampled)"
+        ):
+            for first, second in combinations(simulation.particles, 2):
+                distance_squared = 0.0
+                for axis, size in enumerate(simulation.arena_sizes):
+                    delta = abs(first.position[axis] - second.position[axis])
+                    if simulation.boundary_mode == "periodic":
+                        delta = min(delta, size - delta)
+                    distance_squared += delta * delta
+                pair_species = "|".join(sorted((first.species, second.species)))
+                self._cumulative_pair_values.setdefault(pair_species, array("d")).append(
+                    math.sqrt(distance_squared)
+                )
+                self._cumulative_pair_weights.setdefault(pair_species, array("d")).append(
+                    elapsed
+                )
 
     def _reset_scene(self) -> None:
         self._apply_scenario()
@@ -966,6 +1053,13 @@ class BoltzmannMainWindow(QMainWindow):
         speeds = [
             math.sqrt(sum(component * component for component in particle.velocity))
             for particle in particles
+        ]
+        selected_time_since_collision = [
+            elapsed
+            for particle, elapsed in zip(
+                simulation.particles, simulation.particle_times_since_collision
+            )
+            if selected_species == "all particles" or particle.species == selected_species
         ]
         statistics = calculate_simulation_statistics(simulation)
         plot = self.plot_combo.currentText()
@@ -1001,7 +1095,7 @@ class BoltzmannMainWindow(QMainWindow):
                         )
                         density += (count / len(particles)) * type_density
                     return density
-        else:
+        elif plot in ("X velocity", "Y velocity", "Z velocity"):
             axis = {"X velocity": 0, "Y velocity": 1, "Z velocity": 2}[plot]
             values = [
                 particle.velocity[axis]
@@ -1009,37 +1103,136 @@ class BoltzmannMainWindow(QMainWindow):
                 if len(particle.velocity) > axis
             ]
             axis_label = plot
+        elif plot == "Time since collision":
+            values = selected_time_since_collision
+            axis_label = "Time since collision (s)"
+            selected_type_statistics = [
+                item
+                for item in statistics.particle_types
+                if selected_species == "all particles" or item.species == selected_species
+            ]
+            selected_count = sum(item.count for item in selected_type_statistics)
+            if selected_count:
+                predicted_rate = sum(
+                    item.count * item.predicted_collision_rate_per_particle
+                    for item in selected_type_statistics
+                ) / selected_count
+            else:
+                predicted_rate = 0.0
+            if predicted_rate > 0.0:
+                prediction_density = lambda times: predicted_rate * np.exp(
+                    -predicted_rate * times
+                )
+        elif plot == "Kinetic energy":
+            values = [
+                0.5
+                * particle.mass
+                * ATOMIC_MASS_UNIT_KILOGRAMS
+                * sum(component * component for component in particle.velocity)
+                for particle in particles
+            ]
+            axis_label = "Kinetic energy (J)"
+            dimension = len(simulation.arena_sizes)
+            if particles and dimension:
+                selected_kinetic_energy = sum(values)
+                selected_temperature = (
+                    2.0
+                    * selected_kinetic_energy
+                    / (
+                        len(particles)
+                        * dimension
+                        * BOLTZMANN_CONSTANT_JOULES_PER_KELVIN
+                    )
+                )
+                if selected_temperature > 0.0:
+                    prediction_density = lambda energies: np.fromiter(
+                        (
+                            kinetic_energy_probability_density(
+                                float(energy), selected_temperature, dimension
+                            )
+                            for energy in energies
+                        ),
+                        dtype=float,
+                        count=len(energies),
+                    )
+        else:
+            values = []
+            axis_label = "Pair separation r (m)"
         sample_weights = None
         empty_message = "No particles"
         y_label = "Particles"
         if cumulative_mode:
-            selected_histories = [
-                (history_key, history_values)
-                for history_key, history_values in self._cumulative_values.items()
-                if history_key[1] == plot
-                and (selected_species == "all particles" or history_key[0] == selected_species)
-            ]
-            values = [
-                value
-                for _, history in selected_histories
-                for value in history
-            ]
-            sample_weights = [
-                weight
-                for history_key, _ in selected_histories
-                for weight in self._cumulative_weights[history_key]
-            ]
+            if plot == "Radial distribution":
+                pair_histories = [
+                    (pair_species, history)
+                    for pair_species, history in self._cumulative_pair_values.items()
+                    if selected_species == "all particles"
+                    or all(
+                        species == selected_species
+                        for species in pair_species.split("|")
+                    )
+                ]
+                values = [value for _, history in pair_histories for value in history]
+                sample_weights = [
+                    weight
+                    for pair_species, _ in pair_histories
+                    for weight in self._cumulative_pair_weights[pair_species]
+                ]
+            else:
+                selected_histories = [
+                    (history_key, history_values)
+                    for history_key, history_values in self._cumulative_values.items()
+                    if history_key[1] == plot
+                    and (selected_species == "all particles" or history_key[0] == selected_species)
+                ]
+                values = [
+                    value
+                    for _, history in selected_histories
+                    for value in history
+                ]
+                sample_weights = [
+                    weight
+                    for history_key, _ in selected_histories
+                    for weight in self._cumulative_weights[history_key]
+                ]
             prediction_density = None
             y_label = "Particle-time"
             empty_message = "No cumulative samples yet"
-        self.speed_plot.update_values(
-            values,
-            axis_label,
-            prediction_density,
-            sample_weights,
-            y_label,
-            empty_message,
-        )
+        if plot == "Radial distribution":
+            if cumulative_mode:
+                radial_distribution = calculate_radial_distribution(
+                    simulation,
+                    species=(None if selected_species == "all particles" else selected_species),
+                    bins=self.speed_plot.BIN_COUNT,
+                    distance_samples=values,
+                    sample_weights=sample_weights,
+                )
+            else:
+                radial_distribution = calculate_radial_distribution(
+                    simulation,
+                    species=(None if selected_species == "all particles" else selected_species),
+                    bins=self.speed_plot.BIN_COUNT,
+                )
+            has_pair_data = sum(radial_distribution.weighted_pair_counts) > 0.0
+            self.speed_plot.update_distribution(
+                radial_distribution.bin_centers if has_pair_data else (),
+                radial_distribution.values if has_pair_data else (),
+                radial_distribution.maximum_radius,
+                empty_message=(
+                    "No cumulative particle pairs yet"
+                    if cumulative_mode
+                    else "No particle pairs"
+                ),
+            )
+        else:
+            self.speed_plot.update_values(
+                values,
+                axis_label,
+                prediction_density,
+                sample_weights,
+                y_label,
+                empty_message,
+            )
         particle_count_text = f"Particles: {len(particles)}"
         if self.particle_count_label.text() != particle_count_text:
             self.particle_count_label.setText(particle_count_text)
@@ -1088,6 +1281,17 @@ class BoltzmannMainWindow(QMainWindow):
             self.average_speed_label.setText(average_speed_text)
         if self.rms_speed_label.text() != rms_speed_text:
             self.rms_speed_label.setText(rms_speed_text)
+        if selected_time_since_collision:
+            mean_time_since_collision = sum(selected_time_since_collision) / len(
+                selected_time_since_collision
+            )
+            mean_time_text = (
+                f"Mean time since collision: {mean_time_since_collision:.3g} s"
+            )
+        else:
+            mean_time_text = "Mean time since collision: —"
+        if self.mean_collision_time_label.text() != mean_time_text:
+            self.mean_collision_time_label.setText(mean_time_text)
         statistics_readouts = (
             (
                 self.temperature_label,
@@ -1106,6 +1310,11 @@ class BoltzmannMainWindow(QMainWindow):
                 self.collision_rate_label,
                 "Predicted collision rate: "
                 f"{statistics.average_collision_rate_per_particle:.3g} s⁻¹",
+            ),
+            (
+                self.measured_collision_rate_label,
+                "Measured collision rate per particle: "
+                f"{statistics.measured_collision_rate_per_particle:.3g} s⁻¹",
             ),
         )
         for label, text in statistics_readouts:

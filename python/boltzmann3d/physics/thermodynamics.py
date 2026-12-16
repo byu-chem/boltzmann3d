@@ -1,6 +1,6 @@
 """Thermodynamic prediction formulas ported from Java's ``Formulas`` class."""
 
-from math import exp, inf, isfinite, log, pi, sqrt
+from math import exp, gamma, inf, isfinite, log, pi, sqrt
 
 BOLTZMANN_CONSTANT_JOULES_PER_KELVIN = 1.3806504e-23
 
@@ -368,6 +368,23 @@ def average_kinetic_energy_joules(temperature_kelvin: float, dimension: int) -> 
         * BOLTZMANN_CONSTANT_JOULES_PER_KELVIN
         * temperature_kelvin
         / 2.0
+    )
+
+
+def kinetic_energy_probability_density(
+    energy_joules: float, temperature_kelvin: float, dimension: int
+) -> float:
+    """Return Java's ideal-gas single-particle kinetic-energy density in J⁻¹."""
+    if dimension not in (1, 2, 3):
+        raise ValueError("Kinetic-energy distribution requires 1D, 2D, or 3D")
+    if energy_joules <= 0.0 or temperature_kelvin <= 0.0:
+        return 0.0
+    shape = dimension / 2.0
+    scale = BOLTZMANN_CONSTANT_JOULES_PER_KELVIN * temperature_kelvin
+    return (
+        energy_joules ** (shape - 1.0)
+        * exp(-energy_joules / scale)
+        / (gamma(shape) * scale**shape)
     )
 
 
