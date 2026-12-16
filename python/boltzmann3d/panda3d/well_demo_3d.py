@@ -61,6 +61,8 @@ class EnergyWell3DScene:
                 self.RESERVOIR_TEMPERATURE = settings.heat_reservoir_temperature
         self.root = app.render.attachNewNode("energy-well-3d-demo")
         self.paused = False
+        self._step_requested = False
+        self.simulation_speed = self.SIMULATION_SPEED
         self.wall_well_enabled = settings is not None and settings.wall_well_width is not None
         self.heat_reservoir_enabled = (
             settings is not None and settings.heat_reservoir_temperature is not None
@@ -235,6 +237,7 @@ class EnergyWell3DScene:
     def _reset_simulation(self, mode: str) -> None:
         self.mode = mode
         self.paused = False
+        self._step_requested = False
         self.app.taskMgr.remove("energy-well-3d-update")
 
         if mode == "custom" and self.custom_settings is not None:
@@ -351,6 +354,10 @@ class EnergyWell3DScene:
     def _toggle_pause(self) -> None:
         self.paused = not self.paused
 
+    def request_step(self) -> None:
+        self.paused = True
+        self._step_requested = True
+
     def _reset_current_mode(self) -> None:
         self._reset_simulation(self.mode)
 
@@ -397,10 +404,14 @@ class EnergyWell3DScene:
         self.last_event = f"Piston mode set to {self.piston_mode.value}"
 
     def _update(self, task: Task) -> int:
-        if not self.paused:
+        step_requested = self._step_requested
+        if not self.paused or step_requested:
+            self._step_requested = False
             frame_time = min(globalClock.getDt(), 0.1)
+            if step_requested and frame_time <= 0.0:
+                frame_time = 1.0 / 60.0
             target_time = (
-                self.simulation.current_time + frame_time * self.SIMULATION_SPEED
+                self.simulation.current_time + frame_time * self.simulation_speed
             )
             previous_species = tuple(particle.species for particle in self.simulation.particles)
             events = self.simulation.advance_to(target_time)

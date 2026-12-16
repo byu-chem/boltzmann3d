@@ -293,7 +293,13 @@ class BoltzmannMainWindow(QMainWindow):
         self.dimension_combo.setCurrentText("2D")
         self.scenario_combo = QComboBox()
         self.pause_button = QPushButton("Pause")
+        self.step_button = QPushButton("Step")
         self.reset_button = QPushButton("Reset")
+        self.simulation_speed_spin = QDoubleSpinBox()
+        self.simulation_speed_spin.setRange(0.1, 10.0)
+        self.simulation_speed_spin.setDecimals(1)
+        self.simulation_speed_spin.setSingleStep(0.1)
+        self.simulation_speed_spin.setValue(1.0)
         self.apply_settings_button = QPushButton("Apply settings")
         self.arena_spins = tuple(self._make_arena_spin(value) for value in (64, 40, 40))
         self.red_count_spin = QSpinBox()
@@ -309,8 +315,11 @@ class BoltzmannMainWindow(QMainWindow):
         self.initial_speed_spin.setValue(8.0)
         self.settings_group = self._build_settings_group()
         self.particle_count_label = QLabel("Particles: 0")
+        self.average_speed_label = QLabel("Average speed: —")
+        self.rms_speed_label = QLabel("RMS speed: —")
         self.temperature_label = QLabel("Temperature: —")
         self.pressure_label = QLabel("Predicted pressure: —")
+        self.measured_pressure_label = QLabel("Measured wall pressure: —")
         self.collision_rate_label = QLabel("Predicted collision rate: —")
         self.time_label = QLabel("t = 0.000")
 
@@ -322,6 +331,8 @@ class BoltzmannMainWindow(QMainWindow):
         self.plot_combo.currentTextChanged.connect(self._refresh_readouts)
         self.distribution_mode_combo.currentTextChanged.connect(self._refresh_readouts)
         self.pause_button.clicked.connect(self._toggle_pause)
+        self.step_button.clicked.connect(self._step_once)
+        self.simulation_speed_spin.valueChanged.connect(self._change_simulation_speed)
         self.reset_button.clicked.connect(self._reset_scene)
         self.apply_settings_button.clicked.connect(self._apply_custom_settings)
         self.dimension_combo.currentTextChanged.connect(self._update_settings_fields)
@@ -389,8 +400,11 @@ class BoltzmannMainWindow(QMainWindow):
         graph_layout.addWidget(self.distribution_mode_combo)
         graph_layout.addWidget(self.speed_plot)
         graph_layout.addWidget(self.particle_count_label)
+        graph_layout.addWidget(self.average_speed_label)
+        graph_layout.addWidget(self.rms_speed_label)
         graph_layout.addWidget(self.temperature_label)
         graph_layout.addWidget(self.pressure_label)
+        graph_layout.addWidget(self.measured_pressure_label)
         graph_layout.addWidget(self.collision_rate_label)
         settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
@@ -432,10 +446,13 @@ class BoltzmannMainWindow(QMainWindow):
         footer.addWidget(self.dimension_combo)
         footer.addWidget(QLabel("Scenario:"))
         footer.addWidget(self.scenario_combo, 1)
+        footer.addWidget(QLabel("Speed ×:"))
+        footer.addWidget(self.simulation_speed_spin)
         footer.addWidget(self.time_label)
         footer.addSpacing(12)
         footer.addWidget(self.reset_button)
         footer.addWidget(self.pause_button)
+        footer.addWidget(self.step_button)
         outer_layout.addLayout(footer)
         self.setCentralWidget(central)
         self.statusBar().showMessage("Ready")
@@ -884,6 +901,18 @@ class BoltzmannMainWindow(QMainWindow):
         if panda is not None and panda.scene is not None:
             self._set_paused(not panda.scene.paused)
 
+    def _step_once(self) -> None:
+        panda = self.viewport.panda
+        if panda is None or panda.scene is None:
+            return
+        self._set_paused(True)
+        panda.step_once()
+
+    def _change_simulation_speed(self, speed: float) -> None:
+        panda = self.viewport.panda
+        if panda is not None:
+            panda.set_simulation_speed(speed)
+
     def _record_cumulative_distributions(self, simulation) -> None:
         if (
             simulation is not self._cumulative_simulation
@@ -934,6 +963,10 @@ class BoltzmannMainWindow(QMainWindow):
             for particle in simulation.particles
             if selected_species == "all particles" or particle.species == selected_species
         ]
+        speeds = [
+            math.sqrt(sum(component * component for component in particle.velocity))
+            for particle in particles
+        ]
         statistics = calculate_simulation_statistics(simulation)
         plot = self.plot_combo.currentText()
         cumulative_mode = (
@@ -941,10 +974,7 @@ class BoltzmannMainWindow(QMainWindow):
         )
         prediction_density = None
         if plot == "Instantaneous speed":
-            values = [
-                math.sqrt(sum(component * component for component in particle.velocity))
-                for particle in particles
-            ]
+            values = speeds
             axis_label = "Speed"
             if not cumulative_mode and particles and statistics.temperature_kelvin > 0.0:
                 dimension = len(simulation.arena_sizes)
@@ -1013,6 +1043,51 @@ class BoltzmannMainWindow(QMainWindow):
         particle_count_text = f"Particles: {len(particles)}"
         if self.particle_count_label.text() != particle_count_text:
             self.particle_count_label.setText(particle_count_text)
+        if cumulative_mode:
+            speed_histories = [
+                (history_key, history_values)
+                for history_key, history_values in self._cumulative_values.items()
+                if history_key[1] == "Instantaneous speed"
+                and (selected_species == "all particles" or history_key[0] == selected_species)
+            ]
+            total_particle_time = sum(
+                sum(self._cumulative_weights[history_key])
+                for history_key, _ in speed_histories
+            )
+            if total_particle_time > 0.0:
+                weighted_speed = sum(
+                    speed * weight
+                    for history_key, history_values in speed_histories
+                    for speed, weight in zip(
+                        history_values, self._cumulative_weights[history_key]
+                    )
+                )
+                weighted_speed_squared = sum(
+                    speed * speed * weight
+                    for history_key, history_values in speed_histories
+                    for speed, weight in zip(
+                        history_values, self._cumulative_weights[history_key]
+                    )
+                )
+                average_speed = weighted_speed / total_particle_time
+                rms_speed = math.sqrt(weighted_speed_squared / total_particle_time)
+                average_speed_text = f"Average speed (cumulative): {average_speed:.3g} m/s"
+                rms_speed_text = f"RMS speed (cumulative): {rms_speed:.3g} m/s"
+            else:
+                average_speed_text = "Average speed (cumulative): —"
+                rms_speed_text = "RMS speed (cumulative): —"
+        elif speeds:
+            average_speed = sum(speeds) / len(speeds)
+            rms_speed = math.sqrt(sum(speed * speed for speed in speeds) / len(speeds))
+            average_speed_text = f"Average speed (current): {average_speed:.3g} m/s"
+            rms_speed_text = f"RMS speed (current): {rms_speed:.3g} m/s"
+        else:
+            average_speed_text = "Average speed (current): —"
+            rms_speed_text = "RMS speed (current): —"
+        if self.average_speed_label.text() != average_speed_text:
+            self.average_speed_label.setText(average_speed_text)
+        if self.rms_speed_label.text() != rms_speed_text:
+            self.rms_speed_label.setText(rms_speed_text)
         statistics_readouts = (
             (
                 self.temperature_label,
@@ -1020,7 +1095,12 @@ class BoltzmannMainWindow(QMainWindow):
             ),
             (
                 self.pressure_label,
-                f"Predicted pressure: {statistics.predicted_pressure:.3g} Pa",
+                "Predicted pressure: "
+                f"{statistics.predicted_pressure:.3g} {self._pressure_unit(simulation)}",
+            ),
+            (
+                self.measured_pressure_label,
+                self._measured_pressure_text(simulation, statistics),
             ),
             (
                 self.collision_rate_label,
@@ -1034,6 +1114,19 @@ class BoltzmannMainWindow(QMainWindow):
         time_text = f"t = {simulation.current_time:.3f}"
         if self.time_label.text() != time_text:
             self.time_label.setText(time_text)
+
+    @staticmethod
+    def _pressure_unit(simulation) -> str:
+        return ("N", "N/m", "Pa")[len(simulation.arena_sizes) - 1]
+
+    def _measured_pressure_text(self, simulation, statistics) -> str:
+        pressure = statistics.measured_wall_pressure
+        if pressure is None:
+            return "Measured wall pressure: unavailable for periodic boundaries"
+        return (
+            f"Measured wall pressure (cumulative): {pressure:.3g} "
+            f"{self._pressure_unit(simulation)}"
+        )
 
     def _show_about(self) -> None:
         QMessageBox.about(

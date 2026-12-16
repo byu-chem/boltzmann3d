@@ -1,5 +1,7 @@
 """Panda3D application entry point."""
 
+import math
+
 from direct.showbase.ShowBase import ShowBase
 from direct.gui.OnscreenText import OnscreenText
 from panda3d.core import NativeWindowHandle, TextNode, WindowProperties, loadPrcFileData
@@ -47,6 +49,7 @@ class BoltzmannApp(ShowBase):
         )
         self.active_dimension = None
         self.scene = None
+        self.simulation_speed = 1.0
         self.simulation_settings: SimulationSettings | None = None
         self.accept("f1", self.switch_dimension, [1])
         self.accept("f2", self.switch_dimension, [2])
@@ -70,6 +73,20 @@ class BoltzmannApp(ShowBase):
         settings.build_simulation()
         self.simulation_settings = settings
         self._replace_scene(settings.dimension, settings)
+
+    def set_simulation_speed(self, speed: float) -> None:
+        """Set the simulation-time multiplier for the active and future scenes."""
+        speed = float(speed)
+        if not math.isfinite(speed) or speed <= 0.0:
+            raise ValueError("Simulation speed must be finite and positive")
+        self.simulation_speed = speed
+        if self.scene is not None:
+            self.scene.simulation_speed = speed
+
+    def step_once(self) -> None:
+        """Pause the active scene and request one simulation frame."""
+        if self.scene is not None:
+            self.scene.request_step()
 
     def _replace_scene(
         self, dimension: int, settings: SimulationSettings | None
@@ -99,6 +116,7 @@ class BoltzmannApp(ShowBase):
         self.camera.setPos(*camera_position)
         self.camera.lookAt(*center)
         self.scene = scene_type(self, settings=settings)
+        self.scene.simulation_speed = self.simulation_speed
         self.active_dimension = dimension
 
 

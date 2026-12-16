@@ -70,13 +70,16 @@ This checklist tracks feature parity between the Java application and the Python
 - [ ] Build the full PySide6 desktop interface for settings, simulation controls, and readouts. The initial window now has menus, dimension/scenario selectors, pause/resume/reset controls, a Matplotlib speed histogram with an ideal-gas prediction curve, temperature/pressure/collision-rate readouts, and custom-run controls for arena dimensions, red/blue particle counts, mass/radius, initial speed, pair/wall-well settings, reservoir temperature, reversible reaction activation energies, boundary mode, divider thickness, divider-hole settings, piston motion/mode, and thermostat damping; broader physics settings and plots remain.
 - [x] Embed the existing Panda3D prototype in the PySide6 desktop window.
 - [ ] Replace the hard-coded two-particle demos with configurable simulations. The desktop now has a custom settings mode for arena dimensions, red/blue populations, mass/radius, initial speed, pair/wall wells, heat reservoir, reversible reactions, boundary settings, piston motion/mode, and thermostat damping; the existing two-particle scenarios remain as presets.
-- [ ] Add stepping and simulation-speed controls. Dimension, pause/resume, and reset controls are available in the initial interface.
+- [x] Add stepping and simulation-speed controls. The desktop has dimension, pause/resume, single-step, reset, and 0.1×–10× speed controls.
 
 ## Statistics, plots, and delivery
 
 - [ ] Port Java statistics used by the application, such as temperature, pressure, speed distributions, and radial-distribution data where enabled.
+  - [x] Measure cumulative wall pressure from x-wall collision impulses in nonperiodic arenas, with Java's effective wall area and dimension-specific N, N/m, or Pa units; show it beside predicted pressure. Periodic virial pressure remains unported.
 - [x] Connect temperature, collision-rate, and pressure predictions to a simulation-level Python statistics API.
 - [x] Connect temperature, predicted pressure, and average predicted collision rate to desktop readouts.
+- [x] Show measured average speed and RMS speed for the selected particles.
+  - [x] Switch those readouts between current values and elapsed-time-weighted cumulative values with the distribution mode.
 - [ ] Recreate the remaining Java plots and readouts in the Python desktop interface.
   - [x] Overlay the ideal-gas speed-distribution prediction on the instantaneous-speed histogram.
   - [x] Add instantaneous and sampled-cumulative distribution modes, weighted by elapsed simulation time between desktop readouts and reset with the scene.

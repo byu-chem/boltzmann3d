@@ -1,4 +1,4 @@
-"""Simulation-level thermodynamic and real-gas prediction summaries."""
+"""Simulation-level measured thermodynamic values and predictions."""
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -31,12 +31,13 @@ class ParticleTypeStatistics:
 
 @dataclass(frozen=True)
 class SimulationStatistics:
-    """Thermodynamic predictions derived from a simulation's current particles."""
+    """Thermodynamic values derived from current state and collision history."""
 
     temperature_kelvin: float
     particle_types: tuple[ParticleTypeStatistics, ...]
     average_collision_rate_per_particle: float
     predicted_pressure: float
+    measured_wall_pressure: float | None
     real_gas_corrections: bool
 
 
@@ -45,7 +46,7 @@ def calculate_simulation_statistics(
     *,
     real_gas_corrections: bool = False,
 ) -> SimulationStatistics:
-    """Calculate temperature and Java-style pressure/collision predictions.
+    """Calculate temperature, measured wall pressure, and Java-style predictions.
 
     Particle mass is interpreted as amu, particle velocity as m/s, and
     particle radius and arena dimensions as meters. Particle types are grouped
@@ -137,5 +138,6 @@ def calculate_simulation_statistics(
             real_gas_corrections=real_gas_corrections,
             divider_radius=divider_radius,
         ),
+        measured_wall_pressure=simulation.measured_wall_pressure,
         real_gas_corrections=real_gas_corrections,
     )

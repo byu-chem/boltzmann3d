@@ -13,6 +13,9 @@ from .reaction import ReactionRule
 from .thermostat import WallThermostat
 
 
+ATOMIC_MASS_UNIT_KILOGRAMS = 1.660538782e-27
+
+
 BoundaryMode = Literal["reflecting", "periodic", "divided"]
 EventKind = Literal[
     "particle", "wall", "piston", "wrap", "divider", "edge", "well_entry", "well_exit",
@@ -186,6 +189,8 @@ class Simulation:
             if self.wall_well_width is not None and len(self.arena_sizes) not in (2, 3):
                 raise ValueError("Attractive wall wells require a 2D or 3D simulation")
             self.current_time = max(0.0, self.piston.time if self.piston else 0.0)
+            self._wall_pressure_start_time = self.current_time
+            self._wall_pressure_impulse_per_area = 0.0
             if self.piston is not None and self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
             self._validate_piston(len(self.arena_sizes))
@@ -210,6 +215,8 @@ class Simulation:
             self.current_time = max(self.current_time, self.piston.time)
             if self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
+        self._wall_pressure_start_time = self.current_time
+        self._wall_pressure_impulse_per_area = 0.0
         for particle in self.particles:
             if particle.time < self.current_time:
                 particle.move_to_time(self.current_time)
@@ -1095,7 +1102,10 @@ class Simulation:
             (particle_index,) = event.particle_indices
             if event.axis is None:
                 raise ValueError("Wall event is missing its axis")
-            self.particles[particle_index].collide_with_wall(
+            particle = self.particles[particle_index]
+            if event.axis == 0:
+                self._record_wall_pressure_impact(particle)
+            particle.collide_with_wall(
                 event.time,
                 self.arena_sizes,
                 event.axis,
@@ -1147,6 +1157,42 @@ class Simulation:
         else:
             raise ValueError(f"Unknown simulation event kind: {event.kind}")
         self.current_time = event.time
+
+    def _record_wall_pressure_impact(self, particle: Particle) -> None:
+        """Accumulate Java-style x-wall impulse per effective wall area."""
+        radius = particle.radius
+        if len(self.arena_sizes) == 1:
+            face_measure = 1.0
+        elif len(self.arena_sizes) == 2:
+            face_measure = self.arena_sizes[1] - 2.0 * radius
+        else:
+            face_measure = (self.arena_sizes[1] - 2.0 * radius) * (
+                self.arena_sizes[2] - 2.0 * radius
+            )
+        if face_measure <= 0.0:
+            return
+        impulse = (
+            2.0
+            * particle.mass
+            * ATOMIC_MASS_UNIT_KILOGRAMS
+            * abs(particle.velocity[0])
+        )
+        self._wall_pressure_impulse_per_area += impulse / face_measure
+
+    @property
+    def measured_wall_pressure(self) -> float | None:
+        """Return cumulative x-wall pressure in N, N/m, or Pa.
+
+        The calculation averages impulses from the two opposing x walls, as
+        Java's nonperiodic ``WallPressureTracker`` does. Periodic systems use
+        Java's separate virial-pressure tracker and have no wall pressure.
+        """
+        if self.boundary_mode == "periodic":
+            return None
+        elapsed_time = self.current_time - self._wall_pressure_start_time
+        if elapsed_time <= 0.0:
+            return 0.0
+        return 0.5 * self._wall_pressure_impulse_per_area / elapsed_time
 
     def _reaction_rule_for_pair(
         self, first_species: str, second_species: str
