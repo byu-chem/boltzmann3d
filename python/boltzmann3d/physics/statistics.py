@@ -37,7 +37,7 @@ class SimulationStatistics:
     particle_types: tuple[ParticleTypeStatistics, ...]
     average_collision_rate_per_particle: float
     predicted_pressure: float
-    measured_wall_pressure: float | None
+    measured_pressure: float
     real_gas_corrections: bool
 
 
@@ -46,7 +46,7 @@ def calculate_simulation_statistics(
     *,
     real_gas_corrections: bool = False,
 ) -> SimulationStatistics:
-    """Calculate temperature, measured wall pressure, and Java-style predictions.
+    """Calculate temperature, measured pressure, and Java-style predictions.
 
     Particle mass is interpreted as amu, particle velocity as m/s, and
     particle radius and arena dimensions as meters. Particle types are grouped
@@ -138,6 +138,6 @@ def calculate_simulation_statistics(
             real_gas_corrections=real_gas_corrections,
             divider_radius=divider_radius,
         ),
-        measured_wall_pressure=simulation.measured_wall_pressure,
+        measured_pressure=simulation.measured_pressure,
         real_gas_corrections=real_gas_corrections,
     )

@@ -75,7 +75,8 @@ This checklist tracks feature parity between the Java application and the Python
 ## Statistics, plots, and delivery
 
 - [ ] Port Java statistics used by the application, such as temperature, pressure, speed distributions, and radial-distribution data where enabled.
-  - [x] Measure cumulative wall pressure from x-wall collision impulses in nonperiodic arenas, with Java's effective wall area and dimension-specific N, N/m, or Pa units; show it beside predicted pressure. Periodic virial pressure remains unported.
+  - [x] Measure cumulative wall pressure from x-wall collision impulses in nonperiodic arenas, with Java's effective wall area and dimension-specific N, N/m, or Pa units.
+  - [x] Measure periodic virial pressure from initial kinetic energy and particle-collision virials, with dimension-specific N, N/m, or Pa units; show measured pressure beside the prediction.
 - [x] Connect temperature, collision-rate, and pressure predictions to a simulation-level Python statistics API.
 - [x] Connect temperature, predicted pressure, and average predicted collision rate to desktop readouts.
 - [x] Show measured average speed and RMS speed for the selected particles.

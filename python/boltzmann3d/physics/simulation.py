@@ -189,8 +189,7 @@ class Simulation:
             if self.wall_well_width is not None and len(self.arena_sizes) not in (2, 3):
                 raise ValueError("Attractive wall wells require a 2D or 3D simulation")
             self.current_time = max(0.0, self.piston.time if self.piston else 0.0)
-            self._wall_pressure_start_time = self.current_time
-            self._wall_pressure_impulse_per_area = 0.0
+            self._initialize_pressure_tracking()
             if self.piston is not None and self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
             self._validate_piston(len(self.arena_sizes))
@@ -215,8 +214,7 @@ class Simulation:
             self.current_time = max(self.current_time, self.piston.time)
             if self.piston.time < self.current_time:
                 self.piston.move_to_time(self.current_time)
-        self._wall_pressure_start_time = self.current_time
-        self._wall_pressure_impulse_per_area = 0.0
+        self._initialize_pressure_tracking()
         for particle in self.particles:
             if particle.time < self.current_time:
                 particle.move_to_time(self.current_time)
@@ -244,6 +242,18 @@ class Simulation:
                 else:
                     self._validate_hole_particle(particle)
         self._initialize_interaction_well_states()
+
+    def _initialize_pressure_tracking(self) -> None:
+        self._wall_pressure_start_time = self.current_time
+        self._wall_pressure_impulse_per_area = 0.0
+        self._virial_pressure_sum = 0.0
+        self._initial_kinetic_energy_joules = sum(
+            0.5
+            * particle.mass
+            * ATOMIC_MASS_UNIT_KILOGRAMS
+            * sum(component * component for component in particle.velocity)
+            for particle in self.particles
+        )
 
     def _validate_piston(self, dimension: int) -> None:
         if self.piston is None:
@@ -1079,6 +1089,8 @@ class Simulation:
                 event.image_offset,
                 reaction_rule=reaction_rule,
             )
+            if self.boundary_mode == "periodic":
+                self._record_virial_collision(first, second, event.image_offset)
         elif event.kind in ("well_entry", "well_exit"):
             first_index, second_index = event.particle_indices
             first = self.particles[first_index]
@@ -1179,16 +1191,59 @@ class Simulation:
         )
         self._wall_pressure_impulse_per_area += impulse / face_measure
 
+    def _record_virial_collision(
+        self,
+        first: Particle,
+        second: Particle,
+        image_offset: tuple[float, ...] | None,
+    ) -> None:
+        """Accumulate the Java periodic virial term after a pair impact."""
+        if image_offset is None:
+            image_offset = (0.0,) * len(self.arena_sizes)
+        relative_position = tuple(
+            second_position + offset - first_position
+            for first_position, second_position, offset in zip(
+                first.position, second.position, image_offset
+            )
+        )
+        relative_velocity = tuple(
+            second_speed - first_speed
+            for first_speed, second_speed in zip(first.velocity, second.velocity)
+        )
+        virial = sum(
+            position_component * velocity_component
+            for position_component, velocity_component in zip(
+                relative_position, relative_velocity
+            )
+        )
+        reduced_mass = (
+            first.mass
+            * second.mass
+            / (first.mass + second.mass)
+            * ATOMIC_MASS_UNIT_KILOGRAMS
+        )
+        # Java adds the pair contribution once for each watched particle.
+        self._virial_pressure_sum += 2.0 * reduced_mass * virial
+
     @property
-    def measured_wall_pressure(self) -> float | None:
-        """Return cumulative x-wall pressure in N, N/m, or Pa.
+    def measured_pressure(self) -> float:
+        """Return measured pressure in N, N/m, or Pa.
 
         The calculation averages impulses from the two opposing x walls, as
         Java's nonperiodic ``WallPressureTracker`` does. Periodic systems use
-        Java's separate virial-pressure tracker and have no wall pressure.
+        Java's virial-pressure expression from kinetic energy and pair events.
         """
         if self.boundary_mode == "periodic":
-            return None
+            dimension = len(self.arena_sizes)
+            volume = math.prod(self.arena_sizes)
+            denominator = dimension * volume
+            elapsed_time = self.current_time - self._wall_pressure_start_time
+            virial_rate = (
+                self._virial_pressure_sum / elapsed_time
+                if elapsed_time > 0.0
+                else 0.0
+            )
+            return (2.0 * self._initial_kinetic_energy_joules + virial_rate) / denominator
         elapsed_time = self.current_time - self._wall_pressure_start_time
         if elapsed_time <= 0.0:
             return 0.0

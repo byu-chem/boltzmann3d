@@ -319,7 +319,7 @@ class BoltzmannMainWindow(QMainWindow):
         self.rms_speed_label = QLabel("RMS speed: —")
         self.temperature_label = QLabel("Temperature: —")
         self.pressure_label = QLabel("Predicted pressure: —")
-        self.measured_pressure_label = QLabel("Measured wall pressure: —")
+        self.measured_pressure_label = QLabel("Measured pressure: —")
         self.collision_rate_label = QLabel("Predicted collision rate: —")
         self.time_label = QLabel("t = 0.000")
 
@@ -1120,11 +1120,13 @@ class BoltzmannMainWindow(QMainWindow):
         return ("N", "N/m", "Pa")[len(simulation.arena_sizes) - 1]
 
     def _measured_pressure_text(self, simulation, statistics) -> str:
-        pressure = statistics.measured_wall_pressure
-        if pressure is None:
-            return "Measured wall pressure: unavailable for periodic boundaries"
+        pressure = statistics.measured_pressure
+        if simulation.boundary_mode == "periodic":
+            pressure_kind = "virial"
+        else:
+            pressure_kind = "wall"
         return (
-            f"Measured wall pressure (cumulative): {pressure:.3g} "
+            f"Measured {pressure_kind} pressure (since reset): {pressure:.3g} "
             f"{self._pressure_unit(simulation)}"
         )
 

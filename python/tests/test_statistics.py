@@ -13,7 +13,7 @@ class MeasuredWallPressureTests(unittest.TestCase):
 
         statistics = calculate_simulation_statistics(simulation)
         self.assertAlmostEqual(
-            statistics.measured_wall_pressure,
+            statistics.measured_pressure,
             0.5 * ATOMIC_MASS_UNIT_KILOGRAMS,
         )
 
@@ -27,7 +27,7 @@ class MeasuredWallPressureTests(unittest.TestCase):
 
         statistics = calculate_simulation_statistics(simulation)
         self.assertAlmostEqual(
-            statistics.measured_wall_pressure,
+            statistics.measured_pressure,
             ATOMIC_MASS_UNIT_KILOGRAMS / 36.0,
         )
 
@@ -44,18 +44,37 @@ class MeasuredWallPressureTests(unittest.TestCase):
 
         statistics = calculate_simulation_statistics(simulation)
         self.assertAlmostEqual(
-            statistics.measured_wall_pressure,
+            statistics.measured_pressure,
             ATOMIC_MASS_UNIT_KILOGRAMS / (36.0 * 28.0),
         )
 
-    def test_periodic_simulation_has_no_wall_pressure(self) -> None:
-        particle = Particle(position=(5.0,), velocity=(1.0,), radius=1.0)
+    def test_periodic_pressure_includes_initial_kinetic_contribution(self) -> None:
+        particle = Particle(position=(5.0,), velocity=(2.0,), radius=1.0)
         simulation = Simulation([particle], (10.0,), boundary_mode="periodic")
 
         simulation.advance_to(2.0)
 
         statistics = calculate_simulation_statistics(simulation)
-        self.assertIsNone(statistics.measured_wall_pressure)
+        self.assertAlmostEqual(
+            statistics.measured_pressure,
+            4.0 * ATOMIC_MASS_UNIT_KILOGRAMS / 10.0,
+        )
+
+    def test_periodic_pressure_includes_virial_pair_collision_term(self) -> None:
+        first = Particle(position=(2.0,), velocity=(-1.0,), radius=1.0)
+        second = Particle(position=(8.0,), velocity=(1.0,), radius=1.0)
+        simulation = Simulation(
+            [first, second], (10.0,), boundary_mode="periodic"
+        )
+
+        events = simulation.advance_to(3.0)
+
+        self.assertEqual([event.kind for event in events], ["particle"])
+        statistics = calculate_simulation_statistics(simulation)
+        self.assertAlmostEqual(
+            statistics.measured_pressure,
+            (2.0 + 4.0 / 3.0) * ATOMIC_MASS_UNIT_KILOGRAMS / 10.0,
+        )
 
 
 if __name__ == "__main__":
